@@ -4,13 +4,14 @@ import json
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 from functools import cache
 from pathlib import Path
 
-from lintmax_cpp.engine import STYLE, cppcheck, diagnostic_entry, format_file, newest_standard, qmllint, tidy
+from lintmax_cpp.engine import POLICY_FAMILIES, STYLE, TIDY_CONFIG, cppcheck, database, diagnostic_entry, format_file, newest_standard, qmllint, suppressions, tidy
 from lintmax_cpp.gate import attempt, gate
 from lintmax_cpp.includes import includes
-from lintmax_cpp.process import require
+from lintmax_cpp.process import Failure, require
 from lintmax_cpp.scope import Scope, discover
 from lintmax_cpp.toolchain import ensure_latest, qml_categories
 
@@ -27,7 +28,7 @@ class EngineTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.tools = installed()
         self.source = self.root / 'main.cpp'
-        self.source.write_text('int main()\n{\n    return 0;\n}\n')
+        self.source.write_text('auto main() -> int\n{\n    return 0;\n}\n')
         self.qml = self.root / 'Probe.qml'
         self.qml.write_text('import QtQuick\n\nItem {\n}\n')
         self.scope = Scope(self.root, {'main.cpp': None, 'Probe.qml': None}, None)
@@ -63,11 +64,63 @@ class EngineTests(unittest.TestCase):
     def test_clang_tidy(self) -> None:
         self.control('clang-tidy', self.source, 'int main() { int *pointer = 0; return pointer == 0; }\n', lambda: tidy(self.scope, self.entries, self.tools, self.build, False))
 
+    def test_policy_inventory(self) -> None:
+        inventory = require([self.tools['clang-tidy'], '--list-checks', f'--config={TIDY_CONFIG}'], self.root)
+        self.assertIn('bugprone-use-after-move', inventory)
+        self.assertIn('modernize-use-trailing-return-type', inventory)
+        for family in POLICY_FAMILIES:
+            self.assertFalse(any(line.strip().startswith(family + '-') for line in inventory.splitlines()), family)
+
+    def test_textual_pch(self) -> None:
+        project = self.root / 'CMakeLists.txt'
+        project.write_text(project.read_text() + 'target_precompile_headers(probe PRIVATE <vector>)\n')
+        require([self.tools['cmake'], '-S', str(self.root), '-B', str(self.build)], self.root)
+        import shlex
+
+        entry = next(item for item in json.loads((self.build / 'compile_commands.json').read_text()) if item['file'] == str(self.source))
+        entry['arguments'] = shlex.split(entry['command'])
+        original = dict(entry)
+        self.assertTrue(tidy(self.scope, [original], self.tools, self.build, False))
+        entry = diagnostic_entry(entry, self.standard)
+        self.assertEqual(tidy(self.scope, [entry], self.tools, self.build, False), [])
+        print('PCH: missing binary red -> textual header green', flush=True)
+
+    def test_real_cmake_variants_fill_coverage(self) -> None:
+        extra = self.root / 'extra.cpp'
+        extra.write_text('auto extra() -> int { return 1; }\n')
+        self.scope.lines['extra.cpp'] = None
+        with self.assertRaises(Failure):
+            database(self.scope, self.build)
+        project = self.root / 'CMakeLists.txt'
+        project.write_text(project.read_text() + 'if(EXTRA)\nadd_library(extra OBJECT extra.cpp)\nendif()\n')
+        variant = self.build / 'lintmax-variants/extra'
+        require([self.tools['cmake'], '-S', str(self.root), '-B', str(variant), '-G', 'Ninja', '-DEXTRA=ON'], self.root)
+        self.assertEqual({Path(entry['file']).name for entry in database(self.scope, self.build)}, {'main.cpp', 'extra.cpp'})
+        saved = self.root / 'cache.saved'
+        cache = variant / 'CMakeCache.txt'
+        shutil.copyfile(cache, saved)
+        cache.write_text('CMAKE_HOME_DIRECTORY:INTERNAL=/wrong/source\n')
+        try:
+            with self.assertRaises(Failure):
+                database(self.scope, self.build)
+        finally:
+            shutil.copyfile(saved, cache)
+        self.assertEqual(len(database(self.scope, self.build)), 2)
+        print('CMake variants: missing coverage red -> real configure green; wrong source red -> copy restore green', flush=True)
+
     def test_cppcheck(self) -> None:
         self.control('cppcheck', self.source, 'int main() { int *pointer = nullptr; return *pointer; }\n', lambda: cppcheck(self.scope, self.entries, self.tools, self.build))
 
     def test_iwyu(self) -> None:
         self.control('IWYU', self.source, '#include <vector>\nint main() { return 0; }\n', lambda: includes(self.scope, self.entries, self.tools['include-what-you-use'], False))
+
+    def test_iwyu_addition_stays_in_preamble(self) -> None:
+        self.scope.lines = {'main.cpp': [(3, 3)]}
+        saved = self.source.read_bytes()
+        report = {str(self.source.resolve()): [('add', 0, '#include <vector>')]}
+        with patch('lintmax_cpp.includes.suggestions', return_value=report):
+            self.assertTrue(includes(self.scope, self.entries, self.tools['include-what-you-use'], True))
+        self.assertEqual(self.source.read_bytes(), saved)
 
     def test_qmllint(self) -> None:
         self.control('qmllint', self.qml, 'import QtQuick\nItem { width: missingName }\n', lambda: qmllint(self.scope, self.tools, False))
@@ -77,12 +130,38 @@ class EngineTests(unittest.TestCase):
         self.qml.write_text(formatted)
         self.control('qmlformat', self.qml, 'import QtQuick\nItem{width:1}\n', lambda: format_file(self.scope, 'Probe.qml', self.tools, False))
 
+    def test_qml_partial_reordering_is_atomic(self) -> None:
+        self.qml.write_text('import QtQuick\nItem {\n    function probe() { return 1 }\n    property int count: 0\n}\n')
+        self.scope.lines = {'Probe.qml': [(3, 3)]}
+        saved = self.qml.read_bytes()
+        self.assertTrue(format_file(self.scope, 'Probe.qml', self.tools, True))
+        self.assertEqual(self.qml.read_bytes(), saved)
+
     def test_categories(self) -> None:
         categories = qml_categories(self.tools['qmllint'], self.root)
         self.assertIn('compiler', categories)
         self.assertIn('QtDesignStudio.ImperativeCodeNotEditableInVisualDesigner', categories)
         self.assertIn('Quick.attached-property-reuse', categories)
         self.assertEqual(qmllint(self.scope, self.tools, False), [])
+
+    def test_cmake_qml_imports(self) -> None:
+        module = self.build / 'imports/Probe/Elements'
+        module.mkdir(parents=True)
+        directory = module / 'qmldir'
+        directory.write_text('module Probe.Elements\nProbeItem 1.0 ProbeItem.qml\n')
+        (module / 'ProbeItem.qml').write_text('import QtQuick\nItem {}\n')
+        self.qml.write_text('import QtQuick\nimport Probe.Elements 1.0\nProbeItem {}\n')
+        check = lambda: qmllint(self.scope, self.tools, False, self.build)
+        saved = self.root / 'qmldir.saved'
+        shutil.copyfile(directory, saved)
+        self.assertEqual(check(), [])
+        directory.unlink()
+        try:
+            self.assertTrue(check())
+        finally:
+            shutil.copyfile(saved, directory)
+        self.assertEqual(check(), [])
+        print('QML imports: missing module red -> copy restore green', flush=True)
 
     def test_qml_autofix_with_unicode(self) -> None:
         self.qml.write_text('import QtQuick\nItem { id: root; property string label: "😀"; property int foo: 42; Item { height: foo } }\n')
@@ -102,6 +181,20 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(format_file(self.scope, 'main.cpp', self.tools, False))
         self.assertTrue(qmllint(self.scope, self.tools, False))
         self.assertTrue(format_file(self.scope, 'Probe.qml', self.tools, False))
+
+    def test_suppression_tokens(self) -> None:
+        self.source.write_text('const char* label = R"(NOLINT clang-format off)";\n')
+        self.qml.write_text('import QtQuick\nItem { property string label: "qmllint disable" }\n')
+        self.control('policy', self.source, '// NOLINT\n', lambda: suppressions(self.scope))
+        self.control('policy', self.qml, '// qmllint disable\n', lambda: suppressions(self.scope))
+        self.control('policy', self.source, '#pragma clang diagnostic ignored "-Wunused"\n', lambda: suppressions(self.scope))
+
+    def test_suppression_blocks_are_independent(self) -> None:
+        self.source.write_text('// NOLINTBEGIN\n// clang-format off\n// clang-format on\nauto main() -> int { return 0; }\n// NOLINTEND\n')
+        self.scope.lines = {'main.cpp': [(4, 4)]}
+        self.assertTrue(suppressions(self.scope))
+        self.source.write_text('#pragma clang diagnostic ignored "-Wunused"\n#pragma clang diagnostic push\n#pragma clang diagnostic pop\nauto main() -> int { return 0; }\n')
+        self.assertTrue(suppressions(self.scope))
 
     def test_scope(self) -> None:
         self.source.write_text('int *upstream = 0;\nint main(){return 0;}\n')

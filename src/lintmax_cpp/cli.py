@@ -34,11 +34,12 @@ def main(argv: list[str] | None = None) -> int:
             print("cppcheck: --enable=all --inconclusive --check-level=exhaustive --force")
             print("IWYU: all include and declaration suggestions")
             print("qmllint: " + ", ".join(f"{name}=error" for name in qml_categories(tools["qmllint"], root)))
-            print("upstream-style, clang-format, qmlformat, source suppression policy: enabled; exceptions: none")
+            print("compiler: -Weverything -Werror; C++98 compatibility exceptions: docs/strictness.md")
+            print("upstream-style, clang-format, qmlformat, source suppression policy: enabled; codebase policy exclusions: docs/strictness.md")
             return 0
         findings, counts = gate(root, args.base, args.head, (args.build or root / "build.release").resolve(), tools, args.command == "fix")
         if args.report:
-            args.report.write_text(json.dumps({"counts": counts, "findings": [finding.__dict__ for finding in findings]}, indent=2) + "\n")
+            args.report.write_text(json.dumps({"counts": counts, "findings": [finding.__dict__ for finding in findings], "policy": {"clang_tidy": json.loads(TIDY_CONFIG)}, "version": __version__}, indent=2) + "\n")
         if findings:
             for finding in findings:
                 print(finding.text(), file=sys.stderr)

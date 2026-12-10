@@ -2,7 +2,7 @@
 
 Maximum-strictness C++ and QML gate. One command. MIT.
 
-Draft: LLVM check conflicts keep the C++ green fixture red. Fork coverage remains incomplete.
+Draft: fork coverage remains incomplete. Bounded policy excludes other codebases' house rules.
 See [strictness decision](docs/strictness.md) before adoption.
 
 Sibling contract: [lintmax-py](https://github.com/1qh/lintmax-py), [lintmax-go](https://github.com/1qh/lintmax-go).
@@ -44,7 +44,7 @@ lintmax-cpp check . --report /tmp/lintmax-cpp.json
 Changed lines include pending worktree fixes. Added files receive whole-file checks.
 Without `--base`, tracked and unignored new files receive whole-file checks.
 Deleted lines create no diagnostic locations. Missing branches and databases fail; they never mean zero findings.
-`--report` writes counts and findings to an explicitly requested artifact.
+`--report` writes counts, findings, gate version, and clang-tidy policy to an explicitly requested artifact.
 
 ## Gate
 
@@ -53,15 +53,19 @@ Deleted lines create no diagnostic locations. Missing branches and databases fai
 | Upstream style | Run upstream-base `checkcodestyle.cmake` over all touched C++ files in one isolated scan; reject every diff. |
 | Source policy | Reject scoped source suppressions; project rule settings have no authority. |
 | clang-format | Explicit gate style; changed-line mode; no project style inheritance. |
-| clang-tidy | `Checks: '*'`, `WarningsAsErrors: '*'`, all headers, system headers; explicit config; changed-line filter. |
-| Compiler diagnostics | `-Weverything -Werror`; remove warning suppressions from diagnostic database; newest standard accepted by fork compiler. |
+| clang-tidy | Wildcard quality checks, gate-owned codebase policy exclusions, `WarningsAsErrors: '*'`, all headers, system headers; changed-line filter. |
+| Compiler diagnostics | `-Weverything -Werror`; remove project warning suppressions; newest standard accepted by fork compiler; documented C++98 compatibility exceptions. |
 | cppcheck | `--enable=all --inconclusive --check-level=exhaustive --force`; XML findings filtered to changed locations. |
 | IWYU | All suggestions; changed include removals; additions compared against upstream baseline. |
 | qmllint | Discover every installed warning category, including plugins and disabled defaults; elevate each to error. |
 | qmlformat | Ignore project settings; normalize with Qt's parser; compare changes against scope. |
 
 Configure the fork itself to produce `compile_commands.json`; synthetic databases are rejected without CMake configure evidence.
+Missing generated CMake sources fail the gate; prepare their build prerequisites before invoking it.
+Diagnostic commands replace binary precompiled headers with CMake's textual header because diagnostics raise the language standard.
 Changed headers select all translation units. Missing changed sources fail.
+Supplemental fork configurations under `build.release/lintmax-variants/*` fill missing source entries.
+Each requires its own CMake cache naming the same source root; primary entries retain their original compilation context.
 Diagnostic copies preserve build inputs while raising warnings and the C++ standard.
 Tool execution failures remain failures even when another stage cannot run.
 Upstream style runs first. Unit and visual tests remain mandatory release gates outside this static gate.
@@ -86,11 +90,15 @@ Every job compares two maintained engines or records maintenance limits.
 | Includes | IWYU 0.27, 2026-10-05 | clangd include-cleaner 23.1.7, 2026-12-02 | IWYU supplies batch include and declaration replacements. clangd supplies editor diagnostics and navigation. |
 | QML diagnostics | Qt qmllint 6.12.1, 2026-11-24 | Qt QML language server 6.12.1, 2026-11-24 | qmllint supplies batch reports and severity controls. Language server targets editors. |
 | QML format | Qt qmlformat 6.12.1, 2026-11-24 | qmlfmt 1.1.4, 2023-03-29 | Qt maintains parser and formatter together. qmlfmt's latest repository push is 2025-06-09; release cadence trails Qt. |
+| Suppression tokens | Pygments 2.21.0, 2026-08-17 | tree-sitter-language-pack 2.1.0, 2026-12-08 | Both support C++ and QML. Lexing suffices for comments and pragmas; Pygments avoids parser downloads. |
 
 Release sources: [LLVM](https://github.com/llvm/llvm-project/releases/latest),
 [GCC](https://gcc.gnu.org/gcc-16/), [cppcheck](https://github.com/danmar/cppcheck/releases/latest),
 [Uncrustify](https://github.com/uncrustify/uncrustify/releases/latest), [IWYU](https://include-what-you-use.org/),
 [Qt](https://www.qt.io/blog/qt-6.12.1-released), [qmlfmt](https://github.com/jesperhh/qmlfmt/releases/latest).
+Lexer sources: [Pygments registry](https://pypi.org/pypi/Pygments/json),
+[supported lexers](https://pygments.org/docs/lexers/),
+[tree-sitter registry](https://pypi.org/pypi/tree-sitter-language-pack/json).
 cppcheck's GitHub release date precedes its 2026-09-20 distribution listing; GitHub release timestamp governs this table.
 
 Tool documentation: [clang-tidy](https://clang.llvm.org/extra/clang-tidy/),
@@ -115,7 +123,8 @@ Upstream breakage requires a forward fix; no downgrade or relaxed check is permi
 
 ## Exceptions
 
-None. A rule can leave only through a gate-owned entry with reproducer, false-positive evidence, upstream issue, and review date.
+Gate-owned exceptions and codebase policy exclusions live in [strictness](docs/strictness.md), with evidence and review conditions.
+Individual rules leave only with correct minimal input, observed false-positive evidence, and a documented reason.
 Project configuration and inline suppressions cannot grant exceptions.
 
 ## Proof
@@ -129,4 +138,4 @@ uv run --with ty ty check src tests
 Tests execute real engines. Each tool receives a planted defect, red assertion, restoration by copy, and green assertion.
 Additional guards cover project overrides, wrapped QML category names, changed-line scope, and missing child tools.
 No missing-engine skips.
-Current proof: 12/13 tests pass. clang-tidy's green fixture fails with all rules enabled; assertions remain intact.
+Verified locally: 22 tests pass. Fork adoption remains red; no clean-fork proof applies.

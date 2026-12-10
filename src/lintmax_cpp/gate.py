@@ -21,7 +21,7 @@ def attempt(tool: str, action: Callable[[], list[Finding]]) -> list[Finding]:
 
 
 def analyze(scope: Scope, tools: dict[str, str], build: Path, fix: bool) -> list[Finding]:
-    findings = attempt("upstream-style", lambda: upstream_style(scope, tools))
+    findings = attempt("upstream-style", lambda: upstream_style(scope, tools, fix))
     findings.extend(attempt("policy", lambda: suppressions(scope)))
     if fix:
         for name in scope.files(CPP | QML):
@@ -39,7 +39,7 @@ def analyze(scope: Scope, tools: dict[str, str], build: Path, fix: bool) -> list
             except (Failure, OSError, ValueError, KeyError) as error:
                 findings.extend(failure(tool, error) for tool in ("clang-tidy", "cppcheck", "IWYU"))
     if scope.files(QML):
-        findings.extend(attempt("qmllint", lambda: qmllint(scope, tools, fix)))
+        findings.extend(attempt("qmllint", lambda: qmllint(scope, tools, fix, build)))
     for name in scope.files(CPP | QML):
         findings.extend(attempt("clang-format" if Path(name).suffix.lower() in CPP else "qmlformat", lambda name=name: format_file(scope, name, tools, False)))
     return list(dict.fromkeys(findings))

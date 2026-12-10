@@ -5,9 +5,9 @@ if ! (
     echo "lintmax-cpp: expected lite branch after rebase" >&2 || exit 1
     exit 1
   fi
-  printf '%s\n' "${LEAN}" | xargs cmake -S . -B build.release -G Ninja \
+  printf '%s\n' "${LEAN} -DMUSE_ENABLE_UNIT_TESTS=ON" | xargs cmake -S . -B build.release -G Ninja \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
-    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DMUSE_COMPILE_USE_UNITY=OFF \
+    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_AUTOGEN_ORIGIN_DEPENDS=OFF -DMUSE_COMPILE_USE_UNITY=OFF \
     -DMUE_COMPILE_MACOS_PRECOMPILED_DEPS_PATH="${DEPS}" \
     -DMUSE_APP_BUILD_MODE=release -DMUE_DOWNLOAD_SOUNDFONT=OFF \
     -DMUSE_MODULE_UPDATE=OFF || exit 1

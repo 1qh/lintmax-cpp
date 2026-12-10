@@ -12,13 +12,17 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from pygments.lexers import get_lexer_by_name
+from pygments.token import Comment
 
 from .process import Failure, require, run
 from .scope import CPP, QML, Scope, run_exists
 from .toolchain import qml_categories
 
 STYLE = json.dumps({"BasedOnStyle": "LLVM", "ColumnLimit": 123, "IndentWidth": 4, "DisableFormat": False, "BreakBeforeBraces": "Linux", "PointerAlignment": "Left", "AllowShortFunctionsOnASingleLine": "Empty"})
-TIDY_CONFIG = json.dumps({"Checks": "*", "WarningsAsErrors": "*", "HeaderFilterRegex": ".*", "SystemHeaders": True, "InheritParentConfig": False})
+POLICY_FAMILIES = ("abseil", "altera", "android", "boost", "darwin", "fuchsia", "google", "linuxkernel", "llvm", "llvmlibc", "zircon")
+TIDY_CHECKS = ",".join(["*", *(f"-{family}-*" for family in POLICY_FAMILIES)])
+TIDY_CONFIG = json.dumps({"Checks": TIDY_CHECKS, "WarningsAsErrors": "*", "HeaderFilterRegex": ".*", "SystemHeaders": True, "InheritParentConfig": False})
 
 
 @dataclass(frozen=True)
@@ -47,13 +51,15 @@ def scoped_format(scope: Scope, name: str, formatted: str, tool: str, fix: bool)
     new = formatted.splitlines(keepends=True)
     changes = []
     findings = []
-    for kind, start, end, new_start, new_end in difflib.SequenceMatcher(a=old, b=new, autojunk=False).get_opcodes():
+    opcodes = difflib.SequenceMatcher(a=old, b=new, autojunk=False).get_opcodes()
+    atomic = all(scope.contains(name, line) for kind, start, end, _, _ in opcodes if kind != "equal" for line in range(start + 1, max(start + 2, end + 1)))
+    for kind, start, end, new_start, new_end in opcodes:
         if kind == "equal":
             continue
         touched = list(range(start + 1, max(start + 2, end + 1)))
         if not any(scope.contains(name, line) for line in touched):
             continue
-        if fix and all(scope.contains(name, line) for line in touched):
+        if fix and atomic:
             changes.append((start, end, new[new_start:new_end]))
         else:
             findings.append(Finding(tool, name, start + 1, "format", "format differs"))
@@ -81,23 +87,45 @@ def format_file(scope: Scope, name: str, tools: dict[str, str], fix: bool) -> li
     return scoped_format(scope, name, formatted, tool, fix)
 
 
+def directive_lines(path: Path) -> list[str]:
+    language = "qml" if path.suffix == ".qml" else "javascript" if path.suffix in {".js", ".mjs"} else "cpp"
+    lexer = get_lexer_by_name(language)
+    parts = []
+    for _, token, value in lexer.get_tokens_unprocessed(path.read_text()):
+        parts.append(value if token in Comment and token not in Comment.PreprocFile else re.sub(r"[^\n]", " ", value))
+    return "".join(parts).splitlines()
+
+
 def suppressions(scope: Scope) -> list[Finding]:
     findings = []
     for name in scope.files(CPP | QML):
-        active = False
+        blocks: set[str] = set()
+        diagnostic_stack = [False]
         previous = False
-        for number, text in enumerate((scope.root / name).read_text().splitlines(), 1):
+        for number, text in enumerate(directive_lines(scope.root / name), 1):
             directive = bool(re.search(r"NOLINT|(?:clang-format|qmlformat)\s+(?:off|on)|cppcheck-suppress|qmllint\s+disable|IWYU\s+pragma|#\s*pragma.*diagnostic.*(?:ignored|disable)", text))
-            active = active or bool(re.search(r"NOLINTBEGIN|(?:clang-format|qmlformat)\s+off|qmllint\s+disable|IWYU\s+pragma:\s*begin_keep|#\s*pragma.*diagnostic.*(?:ignored|disable)", text))
-            if scope.contains(name, number) and (directive or active or previous):
+            for family, pattern in (("NOLINT", r"NOLINTBEGIN"), ("clang-format", r"clang-format\s+off"), ("qmlformat", r"qmlformat\s+off"), ("qmllint", r"qmllint\s+disable"), ("IWYU", r"IWYU\s+pragma:\s*begin_keep")):
+                if re.search(pattern, text):
+                    blocks.add(family)
+            if re.search(r"#\s*pragma.*diagnostic\s+push", text):
+                diagnostic_stack.append(diagnostic_stack[-1])
+            if re.search(r"#\s*pragma.*diagnostic.*(?:ignored|disable)", text):
+                diagnostic_stack[-1] = True
+            if scope.contains(name, number) and (directive or blocks or diagnostic_stack[-1] or previous):
                 findings.append(Finding("policy", name, number, "suppression", "source suppression requires gate-owned evidence and exception"))
-            if re.search(r"NOLINTEND|(?:clang-format|qmlformat)\s+on|qmllint\s+enable|IWYU\s+pragma:\s*end_keep|#\s*pragma.*diagnostic\s+pop", text):
-                active = False
+            for family, pattern in (("NOLINT", r"NOLINTEND"), ("clang-format", r"clang-format\s+on"), ("qmlformat", r"qmlformat\s+on"), ("qmllint", r"qmllint\s+enable\s*$"), ("IWYU", r"IWYU\s+pragma:\s*end_keep")):
+                if re.search(pattern, text):
+                    blocks.discard(family)
+            if re.search(r"#\s*pragma.*diagnostic\s+pop", text):
+                if len(diagnostic_stack) > 1:
+                    diagnostic_stack.pop()
+                else:
+                    diagnostic_stack[-1] = False
             previous = "NOLINTNEXTLINE" in text
     return findings
 
 
-def upstream_style(scope: Scope, tools: dict[str, str]) -> list[Finding]:
+def upstream_style(scope: Scope, tools: dict[str, str], fix: bool = False) -> list[Finding]:
     script = "buildscripts/ci/checkcodestyle/checkcodestyle.cmake"
     baseline_script = scope.base is not None and run_exists(scope.root, scope.base, script)
     if not baseline_script and not (scope.root / script).is_file():
@@ -123,24 +151,38 @@ def upstream_style(scope: Scope, tools: dict[str, str]) -> list[Finding]:
         require(["git", "add", "--", "_lintmax_scope"], clone)
         result = run([tools["cmake"], "-P", str(clone / script), str(scan)], clone)
         findings = []
+        had_diff = False
         for name in names:
             diff = require(["git", "diff", "--", str(scan / name)], clone)
             if diff:
-                findings.append(Finding("upstream-style", name, 1, "uncrustify", diff))
-        if result.returncode and (not findings or "Code style is incorrect" not in result.stdout + result.stderr):
+                had_diff = True
+                if fix:
+                    findings.extend(scoped_format(scope, name, (scan / name).read_text(), "upstream-style", True))
+                else:
+                    findings.append(Finding("upstream-style", name, 1, "uncrustify", diff))
+        if result.returncode and (not had_diff or "Code style is incorrect" not in result.stdout + result.stderr):
             findings.append(failure("upstream-style", result.stdout + result.stderr))
         return findings
 
 
-def database(scope: Scope, build: Path) -> list[dict[str, Any]]:
+def compilation_entries(root: Path, build: Path) -> list[dict[str, Any]]:
     path = build / "compile_commands.json"
     if not path.is_file():
         raise Failure(f"missing CMake compilation database: {path}; configure with CMAKE_EXPORT_COMPILE_COMMANDS=ON and unity OFF")
     if not (build / "CMakeCache.txt").is_file():
         raise Failure(f"missing CMake configure evidence: {build / 'CMakeCache.txt'}")
+    cache = (build / "CMakeCache.txt").read_text()
+    home = re.search(r"^CMAKE_HOME_DIRECTORY:INTERNAL=(.+)$", cache, re.MULTILINE)
+    if not home or Path(home[1]).resolve() != root:
+        raise Failure(f"CMake database does not belong to {root}: {build}")
     entries = json.loads(path.read_text())
     if not isinstance(entries, list) or not entries:
         raise Failure(f"empty or invalid compilation database: {path}")
+    return entries
+
+
+def database(scope: Scope, build: Path) -> list[dict[str, Any]]:
+    entries = compilation_entries(scope.root, build)
     by_name = {}
     for entry in entries:
         directory = Path(entry["directory"]).resolve()
@@ -150,6 +192,16 @@ def database(scope: Scope, build: Path) -> list[dict[str, Any]]:
             raise Failure(f"invalid compilation entry: {entry}")
         by_name[str(file)] = {"directory": str(directory), "file": str(file), "arguments": args}
     sources = scope.files({".c", ".cc", ".cpp", ".cxx", ".m", ".mm"})
+    missing = {str(scope.root / name) for name in sources} - by_name.keys()
+    for variant in sorted((build / "lintmax-variants").glob("*/compile_commands.json")):
+        for entry in compilation_entries(scope.root, variant.parent):
+            directory = Path(entry["directory"]).resolve()
+            file = (directory / entry["file"]).resolve()
+            if str(file) in missing:
+                args = entry.get("arguments") or shlex.split(entry["command"])
+                if not args or not file.is_file():
+                    raise Failure(f"invalid supplemental compilation entry: {file}")
+                by_name.setdefault(str(file), {"directory": str(directory), "file": str(file), "arguments": args})
     for name in sources:
         if str(scope.root / name) not in by_name:
             raise Failure(f"changed source absent from compilation database: {name}")
@@ -172,9 +224,20 @@ def newest_standard(compiler: str, cwd: Path) -> str:
 
 
 def diagnostic_entry(entry: dict[str, Any], standard: str) -> dict[str, Any]:
+    original = entry["arguments"]
+    textual = []
+    index = 0
+    while index < len(original):
+        if original[index:index + 2] == ["-Xclang", "-include-pch"]:
+            index += 4 if original[index + 2:index + 3] == ["-Xclang"] else 3
+        elif original[index] == "-include-pch":
+            index += 2
+        else:
+            textual.append(original[index])
+            index += 1
     args = []
     skip = False
-    for arg in entry["arguments"]:
+    for arg in textual:
         if skip:
             skip = False
             continue
@@ -186,7 +249,7 @@ def diagnostic_entry(entry: dict[str, Any], standard: str) -> dict[str, Any]:
             args.append(arg)
     if Path(entry["file"]).suffix.lower() != ".c":
         args.append(f"-std={standard}")
-    args.extend(["-Weverything", "-Werror"])
+    args.extend(["-Weverything", "-Werror", "-Wno-c++98-compat", "-Wno-c++98-compat-pedantic"])
     return {**entry, "file": str(Path(entry["file"]).resolve()), "arguments": args}
 
 
@@ -202,7 +265,7 @@ def tidy(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str], fol
     for index, entry in enumerate(entries):
         exported = folder / f"tidy-{index}.yaml"
         exported.unlink(missing_ok=True)
-        result = run([tools["clang-tidy"], entry["file"], f"-p={folder}", f"--config={TIDY_CONFIG}", "--checks=*", "--warnings-as-errors=*", f"--line-filter={json.dumps(line_filter)}", f"--export-fixes={exported}", "--quiet"], Path(entry["directory"]))
+        result = run([tools["clang-tidy"], entry["file"], f"-p={folder}", f"--config={TIDY_CONFIG}", "--warnings-as-errors=*", f"--line-filter={json.dumps(line_filter)}", f"--export-fixes={exported}", "--quiet"], Path(entry["directory"]))
         if not exported.is_file():
             if result.returncode:
                 findings.append(failure("clang-tidy", result.stdout + result.stderr))
@@ -298,9 +361,23 @@ def qml_edits(scope: Scope, suggestion: dict[str, Any]) -> list[tuple[Path, int,
     return edits
 
 
-def qmllint(scope: Scope, tools: dict[str, str], fix: bool) -> list[Finding]:
+def qml_imports(build: Path) -> list[str]:
+    roots = set()
+    for path in build.rglob("qmldir"):
+        match = re.search(r"^module\s+([\w.]+)\s*$", path.read_text(), re.MULTILINE)
+        if match:
+            root = path.parent
+            for _ in match[1].split("."):
+                root = root.parent
+            roots.add(str(root))
+    return sorted(roots)
+
+
+def qmllint(scope: Scope, tools: dict[str, str], fix: bool, build: Path | None = None) -> list[Finding]:
     categories = qml_categories(tools["qmllint"], scope.root)
     args = [tools["qmllint"], "--ignore-settings", "--max-warnings", "0", "--json", "-"]
+    for folder in qml_imports(build or scope.root / "build.release"):
+        args.extend(["-I", folder])
     for category in categories:
         args.extend([f"--{category}", "error"])
     findings = []

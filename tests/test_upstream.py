@@ -49,6 +49,9 @@ class UpstreamTests(unittest.TestCase):
                 shutil.copyfile(saved, source)
             self.assertEqual(upstream_style(scope, tools), [])
             print('upstream-style: red -> restore by copy -> green; target unchanged', flush=True)
+            source.write_text('int main()\n{\nreturn 0;\n}\n')
+            self.assertEqual(upstream_style(scope, tools, True), [])
+            self.assertEqual(source.read_bytes(), saved.read_bytes())
 
 
 if __name__ == '__main__':

@@ -98,10 +98,11 @@ def includes(scope: Scope, entries: list[dict[str, Any]], executable: str, fix: 
             additions = sorted(text + "\n" for kind, _, text in items if kind == "add")
             if additions:
                 spans = scope.lines[path.relative_to(scope.root).as_posix()]
-                position = 0 if spans is None else spans[0][0] - 1 if spans else -1
+                position = 0 if spans is None else next((index for index, line in enumerate(lines) if scope.contains(path, index + 1) and re.match(r"^\s*#\s*include\b", line)), -1)
                 if position < 0:
-                    raise Failure(f"IWYU cannot insert include outside changed lines: {name}")
-                lines[position:position] = additions
+                    findings.extend(Finding("IWYU", path.relative_to(scope.root).as_posix(), 0, "add", text.rstrip()) for text in additions)
+                else:
+                    lines[position:position] = additions
             path.write_text("".join(lines))
     return list(dict.fromkeys(findings))
 

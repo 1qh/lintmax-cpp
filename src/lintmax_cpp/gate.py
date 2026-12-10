@@ -14,6 +14,7 @@ from .process import Failure, WORK
 from .scope import CPP, QML, Scope, discover
 
 STAGES = ("upstream-style", "policy", "clang-format", "clang-tidy", "cppcheck", "IWYU", "qmllint", "qmlformat")
+STAGE_LANGUAGES = {'IWYU': CPP, 'clang-format': CPP, 'clang-tidy': CPP, 'cppcheck': CPP, 'policy': CPP | QML, 'qmlformat': QML, 'qmllint': QML, 'upstream-style': CPP}
 
 
 def attempt(tool: str, action: Callable[[], list[Finding]]) -> list[Finding]:
@@ -28,7 +29,7 @@ def analyze(scope: Scope, tools: dict[str, str], build: Path, fix: bool, coverag
     completed: dict[str, set[int]] = {name: set() for name in ('clang-tidy', 'cppcheck', 'IWYU')}
     dependency_rows: list[dict[str, Any]] = []
     if coverage is not None:
-        coverage.update({name: {'artifacts': str(artifact_root), 'eligible': scope.files(CPP if name not in ('qmllint', 'qmlformat') else QML, include_deletions=name == 'upstream-style'), 'judged': [], 'translation_units': []} for name in STAGES if name != 'policy'})
+        coverage.update({name: {'artifacts': str(artifact_root), 'eligible': scope.files(STAGE_LANGUAGES[name], include_deletions=name == 'upstream-style'), 'judged': [], 'translation_units': []} for name in STAGES})
     style_files: set[str] = set()
     findings = attempt("upstream-style", lambda: upstream_style(scope, tools, fix, style_files))
     if fix and scope.base:
@@ -100,7 +101,7 @@ def analyze(scope: Scope, tools: dict[str, str], build: Path, fix: bool, coverag
                     row['failures'].append(finding.message)
             elif not row['failures']:
                 row['judged'] = row['eligible']
-            row['touched'] = scope.files(CPP if name not in ('qmllint', 'qmlformat') else QML, include_deletions=True)
+            row['touched'] = scope.files(STAGE_LANGUAGES[name], include_deletions=True)
             row['touched_count'] = len(row['touched'])
             row['completed_context_count'] = len(completed[name]) if name in completed else 0
             row['judged_count'] = len(row['judged'])
@@ -109,7 +110,7 @@ def analyze(scope: Scope, tools: dict[str, str], build: Path, fix: bool, coverag
     return list(dict.fromkeys(findings))
 
 
-def gate(root: Path, base: str | None, head: str | None, build: Path, tools: dict[str, str], fix: bool, coverage: dict[str, Any] | None = None) -> tuple[list[Finding], dict[str, int]]:
+def gate(root: Path, base: str | None, head: str | None, build: Path, tools: dict[str, str], fix: bool, coverage: dict[str, Any] | None = None) -> tuple[list[Finding], dict[str, int | None]]:
     if coverage is None:
         coverage = {}
     scope = discover(root, base, head)
@@ -118,5 +119,7 @@ def gate(root: Path, base: str | None, head: str | None, build: Path, tools: dic
         failures = [finding for finding in analyze(scope, tools, build, True) if finding.rule == "failure"]
         scope = discover(root, base, head)
     findings = list(dict.fromkeys([*failures, *analyze(scope, tools, build, False, coverage)]))
-    counts = Counter(finding.tool for finding in findings)
-    return findings, {name: counts[name] for name in STAGES}
+    for name, row in coverage.items():
+        row['failures'] = list(dict.fromkeys(finding.message for finding in findings if finding.tool == name and finding.rule == 'failure'))
+    counts = Counter(finding.tool for finding in findings if finding.rule != 'failure')
+    return findings, {name: counts[name] if coverage[name]['judged_count'] == coverage[name]['eligible_count'] and not coverage[name]['failures'] else None for name in STAGES}

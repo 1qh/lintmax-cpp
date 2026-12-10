@@ -80,7 +80,9 @@ class EngineTests(unittest.TestCase):
         red = self.source.read_bytes()
         coverage = {}
         findings, counts = gate(self.root, None, None, self.build, self.tools, False, coverage)
-        self.assertGreater(counts['clang-format'], 0, str(findings))
+        format_count = counts['clang-format']
+        assert format_count is not None, str(findings)
+        self.assertGreater(format_count, 0, str(findings))
         self.assertEqual(self.source.read_bytes(), red)
         for name in ('clang-tidy', 'cppcheck', 'IWYU', 'clang-format', 'qmllint', 'qmlformat'):
             self.assertEqual(coverage[name]['judged_count'], coverage[name]['eligible_count'], name)
@@ -259,6 +261,27 @@ class EngineTests(unittest.TestCase):
         finally:
             shutil.copyfile(saved, self.qml)
         self.assertEqual(qmllint(self.scope, self.tools, False, self.build), [])
+
+    def test_incomplete_analysis_has_no_finding_count(self) -> None:
+        (self.root / '.gitignore').write_text('build/\n*.saved\n')
+        require(['git', 'init', '--quiet'], self.root)
+        require(['git', 'add', '--', '.gitignore', 'CMakeLists.txt', 'Probe.qml', 'main.cpp'], self.root)
+        coverage = {}
+        with patch('lintmax_cpp.gate.cppcheck', side_effect=Failure('blocked analyzer')), patch('lintmax_cpp.gate.suppressions', side_effect=Failure('blocked policy')):
+            findings, counts = gate(self.root, None, None, self.build, self.tools, False, coverage)
+        self.assertTrue(any(finding.rule == 'failure' for finding in findings))
+        self.assertIsNone(counts['cppcheck'])
+        self.assertIsNone(counts['policy'])
+        self.assertEqual(counts['clang-format'], 0)
+        self.assertEqual(coverage['cppcheck']['judged_count'], 0)
+        findings, counts = gate(self.root, None, None, self.build, self.tools, False, coverage)
+        self.assertEqual(findings, [])
+        self.assertEqual(counts['cppcheck'], 0)
+        self.assertEqual(counts['policy'], 0)
+        with patch('lintmax_cpp.gate.suppressions', side_effect=[Failure('blocked fix phase'), []]):
+            findings, counts = gate(self.root, None, None, self.build, self.tools, True, coverage)
+        self.assertTrue(any(finding.rule == 'failure' for finding in findings))
+        self.assertIsNone(counts['policy'])
 
     def test_real_cmake_variants_fill_coverage(self) -> None:
         extra = self.root / 'extra.cpp'

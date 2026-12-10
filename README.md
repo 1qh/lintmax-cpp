@@ -55,6 +55,7 @@ Each tool reports judged, eligible, and touched files, plus submitted and comple
 Deletion-only changes remain touched files; own diagnostics require surviving changed lines.
 Upstream style still judges every touched file.
 Incomplete analysis never reports complete coverage.
+Incomplete tool counts are `null`; analysis failures remain explicit findings.
 Machine reports require their documented containers and diagnostic fields; malformed schemas cannot mean zero findings.
 QML syntax errors block analysis even outside changed lines.
 

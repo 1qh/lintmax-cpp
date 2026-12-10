@@ -59,7 +59,9 @@ def context_reports(scope: Scope, entry: dict[str, Any], executable: str, header
             relative = original.relative_to(scope.root)
         except ValueError:
             relative = None
-        if scope.base and relative is not None and (baseline / relative).is_file():
+        differential = {str(scope.root / name) for name, spans in scope.lines.items() if spans is not None and spans != []}
+        compare = any(name in differential and any(kind == 'add' for kind, _, _ in items) for name, items in report.items())
+        if scope.base and compare and relative is not None and (baseline / relative).is_file():
             baseline_entry = dict(entry)
             baseline_entry['file'] = str(baseline / relative)
             baseline_entry['arguments'] = [baseline_arg(arg, scope.root, baseline) for arg in entry['arguments']]

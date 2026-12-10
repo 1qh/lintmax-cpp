@@ -315,6 +315,32 @@ class EngineTests(unittest.TestCase):
         self.assertFalse(any(finding.rule == 'failure' for finding in findings))
         print('IWYU contexts: first parse failure red; later include defect found; copy restore clears failure', flush=True)
 
+    def test_iwyu_compares_baseline_only_for_relevant_additions(self) -> None:
+        self.source.write_text('#error baseline cannot compile\n')
+        require(['git', 'init', '--quiet'], self.root)
+        require(['git', 'add', '--', 'main.cpp'], self.root)
+        require(['git', '-c', 'user.name=lintmax-cpp', '-c', 'user.email=lintmax-cpp@localhost', 'commit', '--quiet', '-m', 'baseline'], self.root)
+        self.source.write_text('#include <vector>\nauto main() -> int { return 0; }\n')
+        scope = Scope(self.root, {'main.cpp': [(1, 2)]}, 'HEAD')
+        completed = set()
+        findings = includes(scope, self.entries, self.tools['include-what-you-use'], False, completed)
+        self.assertEqual(completed, {0}, str(findings))
+        self.assertFalse(any(finding.rule == 'failure' for finding in findings), str(findings))
+        self.assertTrue(any(finding.rule == 'remove' for finding in findings), str(findings))
+        saved = self.root / 'baseline-scope.saved'
+        shutil.copyfile(self.source, saved)
+        self.source.write_text('#include <vector>\nauto main() -> int { auto values = std::vector<int>{}; auto moved = std::move(values); return static_cast<int>(moved.size()); }\n')
+        try:
+            completed = set()
+            findings = includes(scope, self.entries, self.tools['include-what-you-use'], False, completed)
+            self.assertTrue(any(finding.rule == 'failure' for finding in findings), str(findings))
+            self.assertEqual(completed, set())
+        finally:
+            shutil.copyfile(saved, self.source)
+        findings = includes(scope, self.entries, self.tools['include-what-you-use'], False)
+        self.assertFalse(any(finding.rule == 'failure' for finding in findings), str(findings))
+        print('IWYU baseline: unnecessary comparison skipped; required comparison red -> copy restore green', flush=True)
+
     def test_iwyu_checks_changed_headers(self) -> None:
         header = self.root / 'probe.h'
         header.write_text('#pragma once\n')

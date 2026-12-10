@@ -91,6 +91,7 @@ Upstream style runs first. Unit and visual tests remain mandatory release gates 
 Formatting fixes stay inside changed lines. Edits crossing that boundary remain findings.
 clang-tidy replacements require every affected line in scope; overlapping fixes fail.
 IWYU compares missing-include suggestions with a checkout of the upstream base because IWYU lacks a line filter.
+Baseline analysis runs only for additions needing comparison; changed-line removals and whole-file additions do not require it.
 Preexisting suggestions outside touched files remain upstream's responsibility.
 Analysis errors outside changed lines still fail when they prevent analysis of our changes.
 cppcheck's location-free `checkersReport` information record describes coverage; diagnostic records remain findings.

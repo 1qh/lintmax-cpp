@@ -4,12 +4,16 @@ import ast
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .process import Failure, run
 
 
-def cppcheck_source(root: Path, entry: dict[str, Any], folder: Path) -> dict[str, Any]:
+def canonical_path(directory: str, filename: str) -> Path:
+    return (Path(directory) / filename).resolve()
+
+
+def cppcheck_source(root: Path, entry: dict[str, Any], folder: Path, canonical: Callable[[str, str], Path] = canonical_path) -> dict[str, Any]:
     folder.mkdir(exist_ok=True)
     original = entry['arguments']
     arguments = []
@@ -35,7 +39,7 @@ def cppcheck_source(root: Path, entry: dict[str, Any], folder: Path) -> dict[str
             marker = re.fullmatch(r'#\s+(\d+)\s+("(?:[^"\\]|\\.)*")(.*)\n?', line)
             if marker:
                 filename = ast.literal_eval(marker[2])
-                path = (Path(entry['directory']) / filename).resolve()
+                path = canonical(entry['directory'], filename)
                 excluded = filename.startswith('<') or not path.is_relative_to(root)
                 (external if excluded else retained).add(str(path))
                 if not excluded:

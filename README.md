@@ -90,6 +90,7 @@ Cppcheck receives every project body from the real compiler's preprocessing, wit
 Shipped standard and Qt library models represent external implementations, following Cppcheck's documented include guidance.
 Project headers remain included even when the compiler marks them as system headers.
 Coverage requires each changed dependency in that context's retained source manifest.
+One analysis shares a path cache across compiler outputs; each later analysis starts fresh.
 
 Parallel Cppcheck uses a build directory to retain whole-program analysis.
 An attributed parser failure removes coverage from its own context; unassigned failures require isolated context probes.

@@ -331,8 +331,8 @@ class EngineTests(unittest.TestCase):
         require(['git', 'init', '--quiet'], self.root)
         require(['git', 'add', '--', '.gitignore', 'main.cpp', 'probe.h', 'Probe.qml', 'CMakeLists.txt'], self.root)
 
-        def omit(root, entry, folder):
-            result = cppcheck_source(root, entry, folder)
+        def omit(root, entry, folder, canonical):
+            result = cppcheck_source(root, entry, folder, canonical)
             path = folder / 'sources.json'
             manifest = json.loads(path.read_text())
             manifest['retained'].remove(str(header))
@@ -562,6 +562,18 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(cache['requests'], cache['unique'] * 2)
         self.assertEqual(len(json.loads((self.build / 'dependency-report.json').read_text())['translation-units']), 2)
         print('dependency paths: repeated real contexts retain complete coverage; each input resolves once', flush=True)
+
+    def test_cppcheck_paths_resolve_once_per_analysis(self) -> None:
+        self.source.write_text('#include <vector>\nauto main() -> int { return 0; }\n')
+        completed = set()
+        findings = cppcheck(self.scope, self.entries * 2, self.tools, self.build, completed)
+        self.assertEqual(findings, [])
+        self.assertEqual(completed, {0, 1})
+        cache = json.loads((self.build / 'cppcheck-paths.json').read_text())
+        self.assertGreater(cache['hits'], 0)
+        self.assertGreater(cache['requests'], cache['unique'])
+        self.assertEqual((self.build / 'cppcheck-source-0/unit.cpp').read_bytes(), (self.build / 'cppcheck-source-1/unit.cpp').read_bytes())
+        print('Cppcheck paths: shared headers resolve once per analysis; retained bodies stay identical; both contexts complete', flush=True)
 
     def test_cppcheck(self) -> None:
         self.control('cppcheck', self.source, 'int main() { int *pointer = nullptr; return *pointer; }\n', lambda: cppcheck(self.scope, self.entries, self.tools, self.build))

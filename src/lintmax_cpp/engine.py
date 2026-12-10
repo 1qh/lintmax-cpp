@@ -10,8 +10,10 @@ import tempfile
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from subprocess import CompletedProcess
+from threading import Lock
 from typing import Any
 
 import yaml
@@ -19,7 +21,7 @@ from pygments.lexers import get_lexer_by_name
 from pygments.token import Comment
 
 from .process import Failure, require, run
-from .preprocess import cppcheck_source
+from .preprocess import canonical_path, cppcheck_source
 from .scope import CPP, QML, Scope, run_exists
 from .toolchain import qml_categories
 
@@ -469,8 +471,16 @@ def cppcheck_batch(scope: Scope, entries: list[dict[str, Any]], tools: dict[str,
 
 def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str], folder: Path, completed: set[int] | None = None) -> list[Finding]:
     judged_contexts: set[int] = set()
+    paths = lru_cache(maxsize=None)(canonical_path)
+    path_lock = Lock()
+
+    def canonical(directory: str, filename: str) -> Path:
+        with path_lock:
+            return paths(directory, filename)
 
     def finish() -> list[Finding]:
+        cache = paths.cache_info()
+        (folder / 'cppcheck-paths.json').write_text(json.dumps({'hits': cache.hits, 'requests': cache.hits + cache.misses, 'unique': cache.currsize}, indent=2) + '\n')
         for index, entry in enumerate(entries):
             directory = folder / f'cppcheck-unit-{index}'
             directory.mkdir(exist_ok=True)
@@ -482,7 +492,7 @@ def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str],
     def prepare(job: tuple[int, dict[str, Any]]) -> tuple[int, dict[str, Any] | Failure]:
         index, entry = job
         try:
-            return index, cppcheck_source(scope.root, entry, folder / f'cppcheck-source-{index}')
+            return index, cppcheck_source(scope.root, entry, folder / f'cppcheck-source-{index}', canonical)
         except (Failure, OSError, ValueError, KeyError, TypeError) as error:
             return index, Failure(str(error))
 

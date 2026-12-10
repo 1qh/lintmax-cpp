@@ -2,7 +2,7 @@
 
 Maximum-strictness C++ and QML gate. One command. MIT.
 
-Draft: fork coverage remains incomplete. Bounded policy excludes other codebases' house rules.
+Bounded policy excludes other codebases' house rules. Fork adoption requires complete file coverage.
 See [strictness decision](docs/strictness.md) before adoption.
 
 Sibling contract: [lintmax-py](https://github.com/1qh/lintmax-py), [lintmax-go](https://github.com/1qh/lintmax-go).
@@ -33,18 +33,28 @@ Missing tools, failed refreshes, stale registry packages, invalid reports, and i
 
 Successful gates print exactly `ok` and exit 0. Failure prints findings to stderr and exits 1.
 Argument errors exit 2. Introspection prints requested data.
-No success cache. Temporary files and tool installation live outside target sources.
+No success cache. Gate reports, temporary files, and refresh stamps live under `.work/` in a source checkout.
+Installed gates use `.work/` beneath the invocation directory.
+`LINTMAX_CPP_WORK` selects an absolute artifact root; release wiring selects `~/lintmax-cpp/.work/`.
+Child temporary directories inherit that root. Package managers retain their installation directories.
+Each analysis retains separate compilation and dependency manifests; concurrent runs cannot overwrite another run's evidence.
+Each C++ stage retains findings and completed contexts as soon as that stage finishes.
 
 ```sh
 lintmax-cpp check /path/to/fork --base upstream/4.7 --head lite --build /path/to/fork/build.release
-lintmax-cpp check . --report /tmp/lintmax-cpp.json
+lintmax-cpp check . --report .work/lintmax-cpp.json
 ```
 
 `--head` requires that branch checked out. `--base` resolves its merge base with the selected head.
 Changed lines include pending worktree fixes. Added files receive whole-file checks.
 Without `--base`, tracked and unignored new files receive whole-file checks.
 Deleted lines create no diagnostic locations. Missing branches and databases fail; they never mean zero findings.
-`--report` writes counts, findings, gate version, and clang-tidy policy to an explicitly requested artifact.
+`--report` writes coverage, counts, findings, gate version, and clang-tidy policy beneath the artifact root.
+`rules --cmake-include` prints the packaged MuseScore CMake hook path.
+Each tool reports judged, eligible, and touched files, plus submitted and completed compilation contexts.
+Deletion-only changes remain touched files; own diagnostics require surviving changed lines.
+Upstream style still judges every touched file.
+Incomplete analysis never reports complete coverage.
 
 ## Gate
 
@@ -61,12 +71,18 @@ Deleted lines create no diagnostic locations. Missing branches and databases fai
 | qmlformat | Ignore project settings; normalize with Qt's parser; compare changes against scope. |
 
 Configure the fork itself to produce `compile_commands.json`; synthetic databases are rejected without CMake configure evidence.
+Isolated scan names cover extra suffixes and uppercase variants; target filenames remain exact.
 Missing generated CMake sources fail the gate; prepare their build prerequisites before invoking it.
 Diagnostic commands replace binary precompiled headers with CMake's textual header because diagnostics raise the language standard.
-Changed headers select all translation units. Missing changed sources fail.
+LLVM's dependency scanner reads every CMake compilation context with the diagnostic language standard.
+Every context reaching changed headers or containing changed source enters all three C++ analyzers.
+Missing changed sources and headers unreachable from every compilation context fail.
+Every selected compilation context must finish before its files count as judged.
+The warning-prefix control requires changed defects remain visible after 30 upstream warnings.
 Supplemental fork configurations under `build.release/lintmax-variants/*` fill missing source entries.
 Each requires its own CMake cache naming the same source root; primary entries retain their original compilation context.
 Diagnostic copies preserve build inputs while raising warnings and the C++ standard.
+The packaged MuseScore CMake hook supplies inactive sources and an orphan header through their real owning targets.
 Tool execution failures remain failures even when another stage cannot run.
 Upstream style runs first. Unit and visual tests remain mandatory release gates outside this static gate.
 
@@ -91,6 +107,7 @@ Every job compares two maintained engines or records maintenance limits.
 | QML diagnostics | Qt qmllint 6.12.1, 2026-11-24 | Qt QML language server 6.12.1, 2026-11-24 | qmllint supplies batch reports and severity controls. Language server targets editors. |
 | QML format | Qt qmlformat 6.12.1, 2026-11-24 | qmlfmt 1.1.4, 2023-03-29 | Qt maintains parser and formatter together. qmlfmt's latest repository push is 2025-06-09; release cadence trails Qt. |
 | Suppression tokens | Pygments 2.21.0, 2026-08-17 | tree-sitter-language-pack 2.1.0, 2026-12-08 | Both support C++ and QML. Lexing suffices for comments and pragmas; Pygments avoids parser downloads. |
+| Include coverage | LLVM clang-scan-deps 23.1.7, 2026-12-02 | LLVM compiler `-M`, same release | Shared scanning visits every context and records includes. Separate driver probes repeat preprocessing. |
 
 Release sources: [LLVM](https://github.com/llvm/llvm-project/releases/latest),
 [GCC](https://gcc.gnu.org/gcc-16/), [cppcheck](https://github.com/danmar/cppcheck/releases/latest),

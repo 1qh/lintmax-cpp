@@ -8,8 +8,10 @@ import shlex
 import shutil
 import tempfile
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from subprocess import CompletedProcess
 from typing import Any
 
 import yaml
@@ -20,10 +22,11 @@ from .process import Failure, require, run
 from .scope import CPP, QML, Scope, run_exists
 from .toolchain import qml_categories
 
-STYLE = json.dumps({"BasedOnStyle": "LLVM", "ColumnLimit": 123, "IndentWidth": 4, "DisableFormat": False, "BreakBeforeBraces": "Linux", "PointerAlignment": "Left", "AllowShortFunctionsOnASingleLine": "Empty"})
+STYLE = json.dumps({"BasedOnStyle": "LLVM", "ColumnLimit": 123, "IndentWidth": 4, "AccessModifierOffset": -4, "DisableFormat": False, "BreakBeforeBraces": "Linux", "PointerAlignment": "Left", "AllowShortFunctionsOnASingleLine": "Empty"})
 POLICY_FAMILIES = ("abseil", "altera", "android", "boost", "darwin", "fuchsia", "google", "linuxkernel", "llvm", "llvmlibc", "zircon")
 TIDY_CHECKS = ",".join(["*", *(f"-{family}-*" for family in POLICY_FAMILIES)])
 TIDY_CONFIG = json.dumps({"Checks": TIDY_CHECKS, "WarningsAsErrors": "*", "HeaderFilterRegex": ".*", "SystemHeaders": True, "InheritParentConfig": False})
+QML_COMPILER_EXCEPTIONS = {"6.12.1": frozenset({"generate_SetUnwindHandler", "generate_UnwindDispatch", "generate_UnwindToLabel", "generate_GetException", "generate_SetException"})}
 
 
 @dataclass(frozen=True)
@@ -39,7 +42,7 @@ class Finding:
 
 
 def failure(tool: str, error: Exception | str) -> Finding:
-    return Finding(tool, "<tool>", 0, "failure", str(error))
+    return Finding(tool, "<tool>", 0, "failure", str(Failure(str(error))))
 
 
 def line_at(path: Path, offset: int) -> int:
@@ -126,12 +129,14 @@ def suppressions(scope: Scope) -> list[Finding]:
     return findings
 
 
-def upstream_style(scope: Scope, tools: dict[str, str], fix: bool = False) -> list[Finding]:
+def upstream_style(scope: Scope, tools: dict[str, str], fix: bool = False, files: set[str] | None = None) -> list[Finding]:
     script = "buildscripts/ci/checkcodestyle/checkcodestyle.cmake"
     baseline_script = scope.base is not None and run_exists(scope.root, scope.base, script)
     if not baseline_script and not (scope.root / script).is_file():
         return []
-    names = scope.files(CPP)
+    names = scope.files(CPP, include_deletions=True)
+    if files is not None:
+        files.update(names)
     if not names:
         return []
     with tempfile.TemporaryDirectory(prefix="lintmax-upstream-") as folder:
@@ -145,20 +150,40 @@ def upstream_style(scope: Scope, tools: dict[str, str], fix: bool = False) -> li
                 path.write_text(require(["git", "show", f"{scope.base}:{name}"], scope.root))
             require(["git", "add", "--", "buildscripts/ci/checkcodestyle"], clone)
         scan = clone / "_lintmax_scope"
+        targets = {}
         for name in names:
-            dest = scan / name
+            suffix = Path(name).suffix
+            extension = '.mm' if suffix.lower() in {'.m', '.mm'} else '.h' if suffix.lower() in {'.h', '.hh', '.hpp', '.hxx'} else '.cpp'
+            dest = scan / (name if suffix in {'.cpp', '.c', '.cc', '.hpp', '.h', '.mm'} else name + extension)
+            targets[name] = dest
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(scope.root / name, dest)
         require(["git", "add", "--", "_lintmax_scope"], clone)
-        result = run([tools["cmake"], "-P", str(clone / script), str(scan)], clone)
+        environment = dict(os.environ)
+        program_paths = [str(Path(tools['uncrustify']).parent)]
+        if environment.get('CMAKE_PROGRAM_PATH'):
+            program_paths.append(environment['CMAKE_PROGRAM_PATH'])
+        environment['CMAKE_PROGRAM_PATH'] = os.pathsep.join(program_paths)
+        result = run([tools["cmake"], "-P", str(clone / script), str(scan)], clone, env=environment)
+        selected = re.search(r'^UNCRUSTIFY_BIN:\s*(.+)$', result.stdout + result.stderr, re.MULTILINE)
+        if not selected:
+            raise Failure('upstream style did not identify its Uncrustify executable\n' + result.stdout + result.stderr)
+        versions = []
+        for executable in (selected[1].strip(), tools['uncrustify']):
+            version = re.search(r'\d+\.\d+\.\d+', require([executable, '--version'], clone))
+            if not version:
+                raise Failure(f'Uncrustify version absent: {executable}')
+            versions.append(version[0])
+        if versions[0] != versions[1]:
+            raise Failure(f'upstream style must use current Uncrustify: {selected[1].strip()} ({versions[0]}); expected {tools["uncrustify"]} ({versions[1]})')
         findings = []
         had_diff = False
         for name in names:
-            diff = require(["git", "diff", "--", str(scan / name)], clone)
+            diff = require(["git", "diff", "--", str(targets[name])], clone)
             if diff:
                 had_diff = True
                 if fix:
-                    findings.extend(scoped_format(scope, name, (scan / name).read_text(), "upstream-style", True))
+                    findings.extend(scoped_format(scope, name, targets[name].read_text(), "upstream-style", True))
                 else:
                     findings.append(Finding("upstream-style", name, 1, "uncrustify", diff))
         if result.returncode and (not had_diff or "Code style is incorrect" not in result.stdout + result.stderr):
@@ -184,16 +209,19 @@ def compilation_entries(root: Path, build: Path) -> list[dict[str, Any]]:
 
 def database(scope: Scope, build: Path) -> list[dict[str, Any]]:
     entries = compilation_entries(scope.root, build)
-    by_name = {}
+    normalized = []
+    present = set()
     for entry in entries:
         directory = Path(entry["directory"]).resolve()
         file = (directory / entry["file"]).resolve()
         args = entry.get("arguments") or shlex.split(entry["command"])
         if not args or not file.is_file():
             raise Failure(f"invalid compilation entry: {entry}")
-        by_name[str(file)] = {"directory": str(directory), "file": str(file), "arguments": args}
+        normalized.append({"directory": str(directory), "file": str(file), "arguments": args})
+        present.add(str(file))
     sources = scope.files({".c", ".cc", ".cpp", ".cxx", ".m", ".mm"})
-    missing = {str(scope.root / name) for name in sources} - by_name.keys()
+    wanted = {str(scope.root / name) for name in sources}
+    missing = wanted - present
     for variant in sorted((build / "lintmax-variants").glob("*/compile_commands.json")):
         for entry in compilation_entries(scope.root, variant.parent):
             directory = Path(entry["directory"]).resolve()
@@ -202,14 +230,15 @@ def database(scope: Scope, build: Path) -> list[dict[str, Any]]:
                 args = entry.get("arguments") or shlex.split(entry["command"])
                 if not args or not file.is_file():
                     raise Failure(f"invalid supplemental compilation entry: {file}")
-                by_name.setdefault(str(file), {"directory": str(directory), "file": str(file), "arguments": args})
+                normalized.append({"directory": str(directory), "file": str(file), "arguments": args})
+                present.add(str(file))
     for name in sources:
-        if str(scope.root / name) not in by_name:
+        if str(scope.root / name) not in present:
             raise Failure(f"changed source absent from compilation database: {name}")
     headers = scope.files({".h", ".hh", ".hpp", ".hxx"})
     if headers:
-        return list(by_name.values())
-    return [by_name[str(scope.root / name)] for name in sources]
+        return normalized
+    return [entry for entry in normalized if entry["file"] in wanted]
 
 
 def newest_standard(compiler: str, cwd: Path) -> str:
@@ -225,6 +254,7 @@ def newest_standard(compiler: str, cwd: Path) -> str:
 
 
 def diagnostic_entry(entry: dict[str, Any], standard: str) -> dict[str, Any]:
+    cxx = Path(entry["file"]).suffix not in {".c", ".m"}
     original = entry["arguments"]
     textual = []
     index = 0
@@ -244,62 +274,91 @@ def diagnostic_entry(entry: dict[str, Any], standard: str) -> dict[str, Any]:
             continue
         if arg in ("-o", "-include-pch"):
             skip = True
-        elif arg == "-w" or arg.startswith(("-Wno", "-std=", "-fdiagnostics")):
+        elif arg == "-w" or arg.startswith(("-Wno", "-fdiagnostics")) or (cxx and arg.startswith("-std=")):
             continue
         else:
             args.append(arg)
-    if Path(entry["file"]).suffix.lower() != ".c":
+    if cxx:
         args.append(f"-std={standard}")
-    args.extend(["-Weverything", "-Werror", "-Wno-c++98-compat", "-Wno-c++98-compat-pedantic"])
+    args.extend(["-Weverything", "-Werror"])
+    if cxx:
+        args.extend(["-Wno-c++98-compat", "-Wno-c++98-compat-pedantic"])
     return {**entry, "file": str(Path(entry["file"]).resolve()), "arguments": args}
 
 
-def tidy(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str], folder: Path, fix: bool) -> list[Finding]:
-    db = folder / "compile_commands.json"
-    db.write_text(json.dumps(entries))
+def tidy_unit(job: tuple[int, dict[str, Any]], tools: dict[str, str], folder: Path, line_filter: list[dict[str, Any]]) -> tuple[dict[str, Any], Path, CompletedProcess[str] | Failure]:
+    index, entry = job
+    unit = folder / f"tidy-unit-{index}"
+    exported = unit / "fixes.yaml"
+    try:
+        unit.mkdir(exist_ok=True)
+        (unit / "compile_commands.json").write_text(json.dumps([entry]))
+        exported.unlink(missing_ok=True)
+        result = run([tools["clang-tidy"], entry["file"], f"-p={unit}", f"--config={TIDY_CONFIG}", "--warnings-as-errors=*", f"--line-filter={json.dumps(line_filter)}", f"--export-fixes={exported}", "--quiet"], Path(entry["directory"]))
+        (unit / 'output.log').write_text(result.stdout + result.stderr)
+        return entry, exported, result
+    except (Failure, OSError) as error:
+        return entry, exported, Failure(str(error))
+
+
+def tidy(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str], folder: Path, fix: bool, completed: set[int] | None = None) -> list[Finding]:
     line_filter = []
     for name in scope.files(CPP):
         spans = scope.lines[name]
         line_filter.append({"name": name, "lines": spans if spans is not None else [[1, 2147483647]]})
     findings = []
     replacements: dict[str, list[tuple[int, int, bytes]]] = {}
-    for index, entry in enumerate(entries):
-        exported = folder / f"tidy-{index}.yaml"
-        exported.unlink(missing_ok=True)
-        result = run([tools["clang-tidy"], entry["file"], f"-p={folder}", f"--config={TIDY_CONFIG}", "--warnings-as-errors=*", f"--line-filter={json.dumps(line_filter)}", f"--export-fixes={exported}", "--quiet"], Path(entry["directory"]))
-        if not exported.is_file():
-            if result.returncode:
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as workers:
+        results = workers.map(lambda job: tidy_unit(job, tools, folder, line_filter), enumerate(entries))
+        for index, (entry, exported, result) in enumerate(results):
+            if isinstance(result, Failure):
+                findings.append(failure("clang-tidy", f"{entry['file']}: {result}"))
+                continue
+            if not exported.is_file():
+                if result.returncode:
+                    findings.append(failure("clang-tidy", result.stdout + result.stderr))
+                elif completed is not None:
+                    completed.add(index)
+                continue
+            try:
+                report = yaml.safe_load(exported.read_text())
+            except yaml.YAMLError as error:
+                findings.append(failure("clang-tidy", f"{entry['file']}: invalid YAML: {error}"))
+                continue
+            diagnostics = report.get("Diagnostics", []) if report else []
+            blocked = result.returncode not in (0, 1) or any(diagnostic['DiagnosticName'] == 'clang-diagnostic-error' for diagnostic in diagnostics)
+            if 'too many errors emitted' in result.stdout + result.stderr:
+                blocked = True
+                findings.append(failure('clang-tidy', f'{entry["file"]}: compiler stopped before completing analysis\n{result.stdout}{result.stderr}'))
+            if not blocked and completed is not None:
+                completed.add(index)
+            if result.returncode not in (0, 1):
+                findings.append(failure("clang-tidy", f"exit {result.returncode}: {result.stdout}{result.stderr}"))
+            if result.returncode and not diagnostics:
                 findings.append(failure("clang-tidy", result.stdout + result.stderr))
-            continue
-        try:
-            report = yaml.safe_load(exported.read_text())
-        except yaml.YAMLError as error:
-            raise Failure(f"clang-tidy invalid YAML: {error}") from error
-        diagnostics = report.get("Diagnostics", []) if report else []
-        if result.returncode not in (0, 1):
-            findings.append(failure("clang-tidy", f"exit {result.returncode}: {result.stdout}{result.stderr}"))
-        if result.returncode and not diagnostics:
-            findings.append(failure("clang-tidy", result.stdout + result.stderr))
-        for diagnostic in diagnostics:
-            message = diagnostic["DiagnosticMessage"]
-            path = Path(message.get("FilePath", ""))
-            if not path.is_absolute():
-                path = Path(entry["directory"]) / path
-            path = path.resolve()
-            if not path.is_file():
-                findings.append(failure("clang-tidy", message["Message"]))
-                continue
-            number = line_at(path, int(message.get("FileOffset", 0)))
-            if not scope.contains(path, number):
-                if diagnostic["DiagnosticName"] == "clang-diagnostic-error":
-                    findings.append(failure("clang-tidy", f"analysis blocked at {path}:{number}: {message['Message']}"))
-                continue
-            fixes = message.get("Replacements", [])
-            if fix and fixes and all(replacement_in_scope(scope, replacement) for replacement in fixes):
-                for replacement in fixes:
-                    replacements.setdefault(replacement["FilePath"], []).append((int(replacement["Offset"]), int(replacement["Length"]), replacement["ReplacementText"].encode()))
-            else:
-                findings.append(Finding("clang-tidy", str(path.relative_to(scope.root)), number, diagnostic["DiagnosticName"], message["Message"]))
+            for diagnostic in diagnostics:
+                message = diagnostic["DiagnosticMessage"]
+                path = Path(message.get("FilePath", ""))
+                if not path.is_absolute():
+                    path = Path(entry["directory"]) / path
+                path = path.resolve()
+                if not path.is_file():
+                    if diagnostic["DiagnosticName"] == "clang-diagnostic-error":
+                        findings.append(failure("clang-tidy", message["Message"]))
+                    elif scope.base is None:
+                        findings.append(Finding("clang-tidy", entry["file"], 0, diagnostic["DiagnosticName"], message["Message"]))
+                    continue
+                number = line_at(path, int(message.get("FileOffset", 0)))
+                if not scope.contains(path, number):
+                    if diagnostic["DiagnosticName"] == "clang-diagnostic-error":
+                        findings.append(failure("clang-tidy", f"analysis blocked at {path}:{number}: {message['Message']}"))
+                    continue
+                fixes = message.get("Replacements", [])
+                if fix and fixes and all(replacement_in_scope(scope, replacement) for replacement in fixes):
+                    for replacement in fixes:
+                        replacements.setdefault(replacement["FilePath"], []).append((int(replacement["Offset"]), int(replacement["Length"]), replacement["ReplacementText"].encode()))
+                else:
+                    findings.append(Finding("clang-tidy", str(path.relative_to(scope.root)), number, diagnostic["DiagnosticName"], message["Message"]))
     for name, edits in replacements.items():
         path = Path(name)
         data = path.read_bytes()
@@ -320,7 +379,7 @@ def replacement_in_scope(scope: Scope, replacement: dict[str, Any]) -> bool:
     return all(scope.contains(path, number) for number in range(line_at(path, start), line_at(path, max(start, end - 1)) + 1))
 
 
-def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str], folder: Path) -> list[Finding]:
+def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str], folder: Path, completed: set[int] | None = None) -> list[Finding]:
     path = folder / "cppcheck-db.json"
     path.write_text(json.dumps(entries))
     result = run([tools["cppcheck"], f"--project={path}", "--enable=all", "--inconclusive", "--check-level=exhaustive", "--force", "--error-exitcode=1", "--xml", "--xml-version=2"], scope.root)
@@ -332,6 +391,8 @@ def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str],
     errors = report.findall("./errors/error")
     if result.returncode not in (0, 1) or (result.returncode and not errors):
         raise Failure(f"cppcheck exit {result.returncode}: {result.stdout}{result.stderr}")
+    if completed is not None and not any(error.get('id') in ('syntaxError', 'internalError', 'preprocessorErrorDirective') for error in errors):
+        completed.update(range(len(entries)))
     for error in errors:
         if error.get("id") == "checkersReport" and error.get("severity") == "information" and not error.findall("location"):
             continue
@@ -378,8 +439,20 @@ def qml_imports(build: Path) -> list[str]:
     return sorted(roots)
 
 
+def qml_compiler_exception(message: dict[str, Any], version: str) -> bool:
+    if message.get("id") != "compiler":
+        return False
+    match = re.fullmatch(r'(?:Could not compile function [\w.$]+: )?Instruction "(generate_\w+)" not implemented', message.get("message", ""))
+    return match is not None and match[1] in QML_COMPILER_EXCEPTIONS.get(version, frozenset())
+
+
 def qmllint(scope: Scope, tools: dict[str, str], fix: bool, build: Path | None = None) -> list[Finding]:
     categories = qml_categories(tools["qmllint"], scope.root)
+    version = require([tools["qmllint"], "--version"], scope.root).strip()
+    match = re.search(r"(?:^|\s)(\d+\.\d+\.\d+)$", version)
+    if not match:
+        raise Failure(f"invalid qmllint version: {version}")
+    version = match[1]
     args = [tools["qmllint"], "--ignore-settings", "--max-warnings", "0", "--json", "-"]
     for folder in qml_imports(build or scope.root / "build.release"):
         args.extend(["-I", folder])
@@ -400,6 +473,8 @@ def qmllint(scope: Scope, tools: dict[str, str], fix: bool, build: Path | None =
             findings.append(failure("qmllint", result.stdout + result.stderr))
         replacements = []
         for message in messages:
+            if qml_compiler_exception(message, version):
+                continue
             number = int(message.get("line", 0))
             if number <= 0:
                 findings.append(failure("qmllint", message.get("message", str(message))))

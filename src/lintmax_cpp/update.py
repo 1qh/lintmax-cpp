@@ -6,9 +6,8 @@ import os
 import shutil
 import sys
 import time
-from pathlib import Path
 
-from .process import Failure, require
+from .process import Failure, WORK, require
 
 
 def self_update() -> None:
@@ -21,7 +20,7 @@ def self_update() -> None:
         return
     if origin.get("url", "").removesuffix(".git") != "https://github.com/1qh/lintmax-cpp" or "vcs_info" not in origin:
         raise Failure("unknown self-update source; install git+https://github.com/1qh/lintmax-cpp")
-    cache = Path.home() / ".cache/lintmax-cpp"
+    cache = WORK / 'cache'
     cache.mkdir(parents=True, exist_ok=True)
     stamp = cache / "self-update"
     if stamp.exists() and time.time() - stamp.stat().st_mtime < 86400:

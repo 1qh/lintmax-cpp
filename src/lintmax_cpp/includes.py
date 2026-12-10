@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import tempfile
+from glob import escape
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +11,7 @@ from .process import Failure, require, run
 from .scope import Scope
 
 
-def suggestions(entry: dict[str, Any], executable: str) -> dict[str, list[tuple[str, int, str]]]:
+def suggestions(entry: dict[str, Any], executable: str, headers: list[str]) -> dict[str, list[tuple[str, int, str]]]:
     args = []
     skip = False
     for arg in entry["arguments"][1:]:
@@ -20,7 +21,8 @@ def suggestions(entry: dict[str, Any], executable: str) -> dict[str, list[tuple[
             skip = True
         elif arg not in ("-c", "-MD", "-MMD", "-Weverything", "-Werror"):
             args.append(arg)
-    result = run([executable, "-Xiwyu", "--error=1", *args], Path(entry["directory"]))
+    checks = [argument for header in headers for argument in ("-Xiwyu", f"--check_also=*/{escape(header)}")]
+    result = run([executable, "-Xiwyu", "--error=1", *checks, *args], Path(entry["directory"]))
     output = result.stdout + result.stderr
     if result.returncode not in (0, 1) or re.search(r"(?:fatal )?error:", output):
         raise Failure(f"IWYU analysis blocked: {output}")
@@ -47,16 +49,17 @@ def suggestions(entry: dict[str, Any], executable: str) -> dict[str, list[tuple[
     return reports
 
 
-def includes(scope: Scope, entries: list[dict[str, Any]], executable: str, fix: bool) -> list[Finding]:
+def includes(scope: Scope, entries: list[dict[str, Any]], executable: str, fix: bool, completed: set[int] | None = None) -> list[Finding]:
     findings = []
+    headers = scope.files({".h", ".hh", ".hpp", ".hxx"})
     with tempfile.TemporaryDirectory(prefix="lintmax-iwyu-") as temporary:
         baseline = Path(temporary) / "base"
         if scope.base:
             require(["git", "clone", "--quiet", "--shared", "--no-checkout", str(scope.root), str(baseline)], scope.root)
             require(["git", "checkout", "--quiet", "--detach", scope.base], baseline)
         edits: dict[str, set[tuple[str, int, str]]] = {}
-        for entry in entries:
-            report = suggestions(entry, executable)
+        for index, entry in enumerate(entries):
+            report = suggestions(entry, executable, headers)
             old: dict[str, list[tuple[str, int, str]]] = {}
             original = Path(entry["file"]).resolve()
             try:
@@ -69,13 +72,15 @@ def includes(scope: Scope, entries: list[dict[str, Any]], executable: str, fix: 
                 baseline_entry["arguments"] = [baseline_arg(arg, scope.root, baseline) for arg in entry["arguments"]]
                 baseline_entry["arguments"] = [str(baseline / relative) if arg == str(original) else arg for arg in baseline_entry["arguments"]]
                 baseline_entry["directory"] = str(baseline) if Path(entry["directory"]) == scope.root else entry["directory"]
-                old = suggestions(baseline_entry, executable)
+                old = suggestions(baseline_entry, executable, [name for name in headers if (baseline / name).is_file()])
+            if completed is not None:
+                completed.add(index)
             for name, items in report.items():
                 try:
                     relative_name = Path(name).relative_to(scope.root).as_posix()
                 except ValueError:
                     continue
-                if relative_name not in scope.lines:
+                if relative_name not in scope.lines or scope.lines[relative_name] == []:
                     continue
                 previous = {(kind, text) for kind, _, text in old.get(str(baseline / relative_name), [])}
                 for kind, line, text in items:

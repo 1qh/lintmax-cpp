@@ -1,14 +1,20 @@
 from __future__ import annotations
 
 import json
+import contextlib
+import io
+import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 from functools import cache
 from pathlib import Path
 
-from lintmax_cpp.engine import POLICY_FAMILIES, STYLE, TIDY_CONFIG, cppcheck, database, diagnostic_entry, format_file, newest_standard, qml_imports, qmllint, suppressions, tidy
+from lintmax_cpp.engine import POLICY_FAMILIES, STYLE, TIDY_CONFIG, cppcheck, database, diagnostic_entry, format_file, newest_standard, qml_compiler_exception, qml_imports, qmllint, suppressions, tidy
+from lintmax_cpp.dependencies import affected
+from lintmax_cpp.cli import main
 from lintmax_cpp.gate import attempt, gate
 from lintmax_cpp.includes import includes
 from lintmax_cpp.process import Failure, require
@@ -64,8 +70,83 @@ class EngineTests(unittest.TestCase):
     def test_clang_format(self) -> None:
         self.control('clang-format', self.source, 'int main(){return 0;}\n', lambda: format_file(self.scope, 'main.cpp', self.tools, False))
 
+    def test_full_gate_readonly_fix_and_coverage(self) -> None:
+        (self.root / '.gitignore').write_text('build/\n*.saved\n')
+        require(['git', 'init', '--quiet'], self.root)
+        require(['git', 'add', '--', '.gitignore', 'main.cpp', 'Probe.qml', 'CMakeLists.txt'], self.root)
+        saved = self.root / 'gate.saved'
+        shutil.copyfile(self.source, saved)
+        self.source.write_text('auto main()->int{return 0;}\n')
+        red = self.source.read_bytes()
+        coverage = {}
+        findings, counts = gate(self.root, None, None, self.build, self.tools, False, coverage)
+        self.assertGreater(counts['clang-format'], 0, str(findings))
+        self.assertEqual(self.source.read_bytes(), red)
+        for name in ('clang-tidy', 'cppcheck', 'IWYU', 'clang-format', 'qmllint', 'qmlformat'):
+            self.assertEqual(coverage[name]['judged_count'], coverage[name]['eligible_count'], name)
+            self.assertEqual(coverage[name]['eligible_count'], 1, name)
+        self.assertEqual(coverage['upstream-style']['judged_count'], 0)
+        artifact_root = Path(coverage['clang-tidy']['artifacts'])
+        original_manifest = (artifact_root / 'compilation-coverage.json').read_bytes()
+        for name in ('clang-tidy', 'cppcheck', 'IWYU'):
+            stage = json.loads((artifact_root / f'stage-{name}.json').read_text())
+            self.assertEqual(stage['completed_contexts'], [0], name)
+        findings, counts = gate(self.root, None, None, self.build, self.tools, True, coverage)
+        self.assertEqual(findings, [])
+        self.assertEqual(self.source.read_bytes(), saved.read_bytes())
+        self.assertNotEqual(Path(coverage['clang-tidy']['artifacts']), artifact_root)
+        self.assertEqual((artifact_root / 'compilation-coverage.json').read_bytes(), original_manifest)
+        output = io.StringIO()
+        errors = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            code = main(['check', str(self.root), '--build', str(self.build)])
+        self.assertEqual(code, 0, errors.getvalue())
+        self.assertEqual(output.getvalue(), 'ok\n')
+        self.assertEqual(errors.getvalue(), '')
+        print('full gate: format defect red; check read-only; fix restores green; CLI prints one ok; coverage complete', flush=True)
+
+    def test_fix_refreshes_changed_line_spans(self) -> None:
+        (self.root / '.gitignore').write_text('build/\n*.saved\n')
+        self.source.write_text('int *upstream = 0;\nauto main() -> int\n{\n    return 0;\n}\n')
+        require(['git', 'init', '--quiet'], self.root)
+        require(['git', 'add', '--', '.gitignore', 'main.cpp', 'Probe.qml', 'CMakeLists.txt'], self.root)
+        require(['git', '-c', 'user.name=lintmax-cpp', '-c', 'user.email=lintmax-cpp@localhost', 'commit', '--quiet', '-m', 'baseline'], self.root)
+        self.source.write_text('int *upstream = 0;\nauto main() -> int { typedef int Count; return Count{0}; }\n')
+        findings, _ = gate(self.root, 'HEAD', None, self.build, self.tools, True)
+        self.assertIn('using Count = int;', self.source.read_text(), str(findings))
+        self.assertEqual(self.source.read_text().splitlines()[0], 'int *upstream = 0;')
+        self.assertFalse(any(finding.rule == 'failure' for finding in findings), str(findings))
+        print('fix scope: formatting expands changed lines; tidy fixes the new span; upstream line remains exact', flush=True)
+
+    def test_fix_formats_tidy_replacements(self) -> None:
+        (self.root / '.gitignore').write_text('build/\n*.saved\n')
+        require(['git', 'init', '--quiet'], self.root)
+        require(['git', 'add', '--', '.gitignore', 'main.cpp', 'Probe.qml', 'CMakeLists.txt'], self.root)
+        name = 'helper' + 'x' * 104
+        self.source.write_text(f'int {name}() {{ return 0; }}\nint main() {{ return 0; }}\n')
+        gate(self.root, None, None, self.build, self.tools, True)
+        self.assertIn('-> int', self.source.read_text())
+        self.assertEqual(format_file(self.scope, 'main.cpp', self.tools, False), [])
+        print('fix formatting: tidy expands a signature past 123 columns; final formatter restores normal form', flush=True)
+
     def test_clang_tidy(self) -> None:
         self.control('clang-tidy', self.source, 'int main() { int *pointer = 0; return pointer == 0; }\n', lambda: tidy(self.scope, self.entries, self.tools, self.build, False))
+
+    def test_upstream_warnings_cannot_hide_changed_defect(self) -> None:
+        prefix = '#warning upstream diagnostic\n' * 30
+        self.source.write_text(prefix + 'auto main() -> int { return 0; }\n')
+        self.scope.lines = {'main.cpp': [(31, 31)]}
+        saved = self.root / 'warnings.saved'
+        shutil.copyfile(self.source, saved)
+        self.assertEqual(tidy(self.scope, self.entries, self.tools, self.build, False), [])
+        self.source.write_text(prefix + 'auto main() -> int { int* pointer = 0; return pointer == 0; }\n')
+        try:
+            findings = tidy(self.scope, self.entries, self.tools, self.build, False)
+            self.assertTrue(any(f.rule == 'modernize-use-nullptr' and f.line == 31 for f in findings), str(findings))
+        finally:
+            shutil.copyfile(saved, self.source)
+        self.assertEqual(tidy(self.scope, self.entries, self.tools, self.build, False), [])
+        print('diagnostic limit: 30 upstream warnings cannot hide changed nullptr defect; copy restore green', flush=True)
 
     def test_policy_inventory(self) -> None:
         inventory = require([self.tools['clang-tidy'], '--list-checks', f'--config={TIDY_CONFIG}'], self.root)
@@ -111,11 +192,77 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(len(database(self.scope, self.build)), 2)
         print('CMake variants: missing coverage red -> real configure green; wrong source red -> copy restore green', flush=True)
 
+    def test_cmake_hook_uses_real_owner_context(self) -> None:
+        names = ['src/stubs/project/projectconfigurationstub.cpp', 'src/web/appshell/view/mainwindowtitleprovider.cpp', 'src/framework/audio/engine/internal/abstracteventsequencer.h']
+        for name in names:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            body = 'static_assert(CONTEXT_HEADER_PRESENT == 1);\n' if path.suffix == '.h' else 'auto main() -> int { return 0; }\n'
+            path.write_text('#include "context.h"\n#if !defined(PROBE_CONTEXT) || !defined(CONTEXT_HEADER_PRESENT)\n#error missing owner context\n#endif\n' + body)
+        context = self.root / 'context'
+        context.mkdir()
+        (context / 'context.h').write_text('#define CONTEXT_HEADER_PRESENT 1\n')
+        project = self.root / 'CMakeLists.txt'
+        project.write_text('cmake_minimum_required(VERSION 3.22)\nproject(MuseScore LANGUAGES CXX)\nset(CMAKE_EXPORT_COMPILE_COMMANDS ON)\nadd_library(project OBJECT main.cpp)\nadd_library(appshell OBJECT main.cpp)\noption(PROBE_AUDIO "Audio target" ON)\nif(PROBE_AUDIO)\nadd_library(muse_audio_engine OBJECT main.cpp)\nendif()\nforeach(owner project appshell muse_audio_engine)\nif(TARGET ${owner})\ntarget_compile_definitions(${owner} PRIVATE PROBE_CONTEXT=1)\ntarget_include_directories(${owner} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/context")\nendif()\nendforeach()\n')
+        scope = Scope(self.root, {name: None for name in names}, None)
+        require([self.tools['cmake'], '-S', str(self.root), '-B', str(self.build)], self.root)
+        with self.assertRaises(Failure):
+            database(scope, self.build)
+        hook = Path(__file__).resolve().parents[1] / 'src/lintmax_cpp/musescore.cmake'
+        require([self.tools['cmake'], '-S', str(self.root), '-B', str(self.build), f'-DCMAKE_PROJECT_MuseScore_INCLUDE={hook}'], self.root)
+        entries = database(scope, self.build)
+        self.assertEqual(len(entries), 6)
+        entries = [diagnostic_entry(entry, self.standard) for entry in entries]
+        self.assertEqual(tidy(scope, entries, self.tools, self.build, False), [])
+        cache_saved = self.root / 'primary-cache.saved'
+        shutil.copyfile(self.build / 'CMakeCache.txt', cache_saved)
+        require([self.tools['cmake'], '-S', str(self.root), '-B', str(self.build), '-DPROBE_AUDIO=OFF'], self.root)
+        inactive = Scope(self.root, {name: None for name in names[:2]}, None)
+        self.assertEqual(len(database(inactive, self.build)), 2)
+        shutil.copyfile(cache_saved, self.build / 'CMakeCache.txt')
+        require([self.tools['cmake'], '-S', str(self.root), '-B', str(self.build)], self.root)
+        self.assertEqual(len(database(scope, self.build)), 6)
+        print('CMake hook: missing coverage red -> real owner context and clang-tidy green', flush=True)
+
+    def test_dependency_coverage_reaches_changed_headers(self) -> None:
+        header = self.root / 'probe.h'
+        header.write_text('#pragma once\ninline constexpr int result = 0;\n')
+        self.source.write_text('#include "probe.h"\nauto main() -> int { return result; }\n')
+        other = self.root / 'other.cpp'
+        other.write_text('auto other() -> int { return 0; }\n')
+        project = self.root / 'CMakeLists.txt'
+        project.write_text(project.read_text() + 'add_library(other OBJECT other.cpp)\n')
+        require([self.tools['cmake'], '-S', str(self.root), '-B', str(self.build)], self.root)
+        scope = Scope(self.root, {'probe.h': None}, None)
+        entries = [diagnostic_entry(entry, self.standard) for entry in database(scope, self.build)]
+        selected, covered = affected(scope, entries, self.tools, self.build)
+        self.assertEqual([entry['file'] for entry in selected], [str(self.source)])
+        self.assertEqual(covered, {str(header)})
+        saved = self.root / 'dependency.saved'
+        shutil.copyfile(self.source, saved)
+        self.source.write_text('auto main() -> int { return 0; }\n')
+        try:
+            with self.assertRaises(Failure):
+                affected(scope, entries, self.tools, self.build)
+        finally:
+            shutil.copyfile(saved, self.source)
+        selected, covered = affected(scope, entries, self.tools, self.build)
+        self.assertEqual([entry['file'] for entry in selected], [str(self.source)])
+        self.assertEqual(covered, {str(header)})
+        print('header coverage: unreachable header red -> copy restore green; unrelated context omitted', flush=True)
+
     def test_cppcheck(self) -> None:
         self.control('cppcheck', self.source, 'int main() { int *pointer = nullptr; return *pointer; }\n', lambda: cppcheck(self.scope, self.entries, self.tools, self.build))
 
     def test_iwyu(self) -> None:
         self.control('IWYU', self.source, '#include <vector>\nint main() { return 0; }\n', lambda: includes(self.scope, self.entries, self.tools['include-what-you-use'], False))
+
+    def test_iwyu_checks_changed_headers(self) -> None:
+        header = self.root / 'probe.h'
+        header.write_text('#pragma once\n')
+        self.source.write_text('#include "probe.h"\nauto main() -> int { return 0; }\n')
+        self.scope.lines = {'probe.h': None}
+        self.control('IWYU', header, '#pragma once\n#include <vector>\n', lambda: includes(self.scope, self.entries, self.tools['include-what-you-use'], False))
 
     def test_iwyu_addition_stays_in_preamble(self) -> None:
         self.scope.lines = {'main.cpp': [(3, 3)]}
@@ -127,6 +274,18 @@ class EngineTests(unittest.TestCase):
 
     def test_qmllint(self) -> None:
         self.control('qmllint', self.qml, 'import QtQuick\nItem { width: missingName }\n', lambda: qmllint(self.scope, self.tools, False))
+
+    def test_qml_finally_matches_runtime(self) -> None:
+        source = 'import QtQuick\nItem {\n    id: root\n    function guarded(): int {\n        try { return 1 } finally { console.log("finally ran") }\n    }\n    Component.onCompleted: {\n        const result = root.guarded()\n        if (result !== 1)\n            throw new Error("wrong result")\n        console.log("runtime-guarded=1")\n        Qt.quit()\n    }\n}\n'
+        self.qml.write_text(source)
+        runtime = Path(self.tools['qmllint']).parent / 'qml'
+        result = subprocess.run([str(runtime), str(self.qml)], capture_output=True, text=True, env=dict(os.environ, QT_QPA_PLATFORM='offscreen'), timeout=15, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('runtime-guarded=1', result.stdout + result.stderr)
+        defect = source.replace('return 1', 'return missingName')
+        self.control('qmllint', self.qml, defect, lambda: qmllint(self.scope, self.tools, False))
+        self.assertFalse(qml_compiler_exception({'id': 'compiler', 'message': 'Cannot find function missingName'}, '6.12.1'))
+        self.assertFalse(qml_compiler_exception({'id': 'compiler', 'message': 'Instruction "generate_SetUnwindHandler" not implemented'}, '6.12.2'))
 
     def test_qmlformat(self) -> None:
         formatted = require([self.tools['qmlformat'], '--ignore-settings', '--normalize', '--newline', 'unix', '--indent-width', '4', '--column-width', '123', str(self.qml)], self.root)
@@ -212,8 +371,58 @@ class EngineTests(unittest.TestCase):
         format_file(self.scope, 'main.cpp', self.tools, True)
         self.assertEqual(self.source.read_text().splitlines()[0], 'int *upstream = 0;')
 
+    def test_deletion_only_source_needs_no_compile_entry(self) -> None:
+        (self.root / 'inactive.cpp').write_text('#error unreachable source\n')
+        scope = Scope(self.root, {'main.cpp': None, 'inactive.cpp': []}, None)
+        self.assertEqual(scope.files({'.cpp'}), ['main.cpp'])
+        self.assertEqual(scope.files({'.cpp'}, include_deletions=True), ['inactive.cpp', 'main.cpp'])
+        self.assertEqual(len(database(scope, self.build)), 1)
+
+    def test_every_compilation_context_runs(self) -> None:
+        self.source.write_text('auto main() -> int {\n#if MUTANT\nint *pointer = 0; return pointer == 0;\n#else\nreturn 0;\n#endif\n}\n')
+        project = self.root / 'CMakeLists.txt'
+        project.write_text(project.read_text() + 'target_compile_definitions(probe PRIVATE MUTANT=1)\nadd_library(other OBJECT main.cpp)\ntarget_compile_definitions(other PRIVATE MUTANT=0)\n')
+        require([self.tools['cmake'], '-S', str(self.root), '-B', str(self.build)], self.root)
+        entries = database(self.scope, self.build)
+        self.assertEqual(len(entries), 2)
+        entries = [diagnostic_entry(entry, self.standard) for entry in entries]
+        findings = tidy(self.scope, entries, self.tools, self.build, False)
+        self.assertTrue(any(finding.rule == 'modernize-use-nullptr' for finding in findings), str(findings))
+
+    def test_locationless_warning_respects_fork_scope(self) -> None:
+        project = self.root / 'CMakeLists.txt'
+        project.write_text(project.read_text() + 'target_include_directories(probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/missing")\n')
+        require([self.tools['cmake'], '-S', str(self.root), '-B', str(self.build)], self.root)
+        entries = [diagnostic_entry(entry, self.standard) for entry in database(self.scope, self.build)]
+        findings = tidy(self.scope, entries, self.tools, self.build, False)
+        self.assertTrue(any(finding.rule == 'clang-diagnostic-missing-include-dirs' for finding in findings), str(findings))
+        self.scope.base = 'fixture-base'
+        self.control('clang-tidy', self.source, 'auto main() -> int { int *pointer = 0; return pointer == 0; }\n', lambda: tidy(self.scope, entries, self.tools, self.build, False))
+
+    def test_c_standard_stays_in_its_language(self) -> None:
+        project = self.root / 'CMakeLists.txt'
+        project.write_text(project.read_text().replace('LANGUAGES CXX', 'LANGUAGES C CXX') + 'add_library(c_probe OBJECT Probe.c)\ntarget_compile_options(c_probe PRIVATE -std=c17)\n')
+        path = self.root / 'Probe.c'
+        path.write_text('int main(void) { return 0; }\n')
+        require([self.tools['cmake'], '-S', str(self.root), '-B', str(self.build)], self.root)
+        scope = Scope(self.root, {'Probe.c': None}, None)
+        entries = [diagnostic_entry(entry, self.standard) for entry in database(scope, self.build)]
+        self.assertIn('-std=c17', entries[0]['arguments'])
+        self.assertNotIn('-Wno-c++98-compat', entries[0]['arguments'])
+        self.assertEqual(tidy(scope, entries, self.tools, self.build, False), [])
+
+    def test_capital_c_uses_newest_cxx_standard(self) -> None:
+        path = self.root / 'Probe.C'
+        path.write_text('#if __cplusplus <= 201703L\n#error diagnostic standard was not raised\n#endif\nauto main() -> int { return 0; }\n')
+        project = self.root / 'CMakeLists.txt'
+        project.write_text(project.read_text() + 'add_library(capital OBJECT Probe.C)\nset_target_properties(capital PROPERTIES CXX_STANDARD 17)\n')
+        require([self.tools['cmake'], '-S', str(self.root), '-B', str(self.build)], self.root)
+        scope = Scope(self.root, {'Probe.C': None}, None)
+        entries = [diagnostic_entry(entry, self.standard) for entry in database(scope, self.build)]
+        self.assertEqual(tidy(scope, entries, self.tools, self.build, False), [])
+
     def test_child_absence(self) -> None:
-        for tool in ('clang-format', 'qmlformat', 'qmllint', 'clang-tidy', 'cppcheck', 'include-what-you-use'):
+        for tool in ('clang-format', 'qmlformat', 'qmllint', 'clang-tidy', 'cppcheck', 'include-what-you-use', 'clang-scan-deps'):
             broken = dict(self.tools)
             broken[tool] = str(self.root / 'missing')
             if tool in ('clang-format', 'qmlformat'):
@@ -224,6 +433,10 @@ class EngineTests(unittest.TestCase):
                 action = lambda: tidy(self.scope, self.entries, broken, self.build, False)
             elif tool == 'cppcheck':
                 action = lambda: cppcheck(self.scope, self.entries, broken, self.build)
+            elif tool == 'clang-scan-deps':
+                with self.subTest(tool=tool), self.assertRaises(Failure):
+                    affected(self.scope, self.entries, broken, self.build)
+                continue
             else:
                 action = lambda: includes(self.scope, self.entries, broken[tool], False)
             with self.subTest(tool=tool):

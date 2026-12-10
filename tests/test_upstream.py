@@ -6,9 +6,10 @@ import tempfile
 import unittest
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
-from lintmax_cpp.engine import upstream_style
-from lintmax_cpp.process import require
+from lintmax_cpp.engine import format_file, upstream_style
+from lintmax_cpp.process import Failure, require, run as run_child
 from lintmax_cpp.scope import Scope
 from test_engines import installed
 
@@ -39,6 +40,32 @@ class UpstreamTests(unittest.TestCase):
             require(['git', '-c', 'user.name=lintmax-cpp', '-c', 'user.email=lintmax-cpp@localhost', 'commit', '--quiet', '-m', 'upstream style fixture'], root)
             scope = Scope(root, {'probe.cpp': None}, None)
             self.assertEqual(upstream_style(scope, tools), [])
+            def stale_search(args, cwd, **options):
+                options['env'] = dict(options['env'])
+                options['env'].pop('CMAKE_PROGRAM_PATH', None)
+                return run_child(args, cwd, **options)
+            with patch('lintmax_cpp.engine.run', side_effect=stale_search):
+                with self.assertRaisesRegex(Failure, 'must use current Uncrustify'):
+                    upstream_style(scope, tools)
+            self.assertEqual(upstream_style(scope, tools), [])
+            print('upstream tool version: stale search path red -> restore environment copy green', flush=True)
+
+            aliases = [root / ('probe' + suffix) for suffix in ['.cxx', '.hh', '.hxx', '.m', '.C', '.CPP', '.H', '.MM']]
+            for path in aliases:
+                path.write_text('int main()\n{\n    return 0;\n}\n')
+                shutil.copyfile(path, root / (path.name + '.saved'))
+            alias_scope = Scope(root, {path.name: None for path in aliases}, None)
+            self.assertEqual(upstream_style(alias_scope, tools), [])
+            for path in aliases:
+                path.write_text('int main(){return 0;}\n')
+            try:
+                findings = upstream_style(alias_scope, tools)
+                self.assertEqual({finding.path for finding in findings}, {path.name for path in aliases})
+            finally:
+                for path in aliases:
+                    shutil.copyfile(root / (path.name + '.saved'), path)
+            self.assertEqual(upstream_style(alias_scope, tools), [])
+            print('upstream extension coverage: 8 suffix and case defects red -> copy restore green', flush=True)
             saved = root / 'probe.saved'
             shutil.copyfile(source, saved)
             source.write_text('int main(){return 0;}\n')
@@ -52,6 +79,19 @@ class UpstreamTests(unittest.TestCase):
             source.write_text('int main()\n{\nreturn 0;\n}\n')
             self.assertEqual(upstream_style(scope, tools, True), [])
             self.assertEqual(source.read_bytes(), saved.read_bytes())
+            source.write_text('class Probe\n{\npublic:\n    auto value() -> int;\n};\n')
+            self.assertEqual(format_file(scope, 'probe.cpp', tools, True), [])
+            self.assertEqual(upstream_style(scope, tools), [])
+            self.assertEqual(format_file(scope, 'probe.cpp', tools, False), [])
+            print('access labels: clang-format and upstream style share one fixed point', flush=True)
+            scope.lines['probe.cpp'] = []
+            shutil.copyfile(source, saved)
+            source.write_text('class Probe\n{\n  public:\n    auto value() -> int;\n};\n')
+            try:
+                self.assertTrue(upstream_style(scope, tools))
+            finally:
+                shutil.copyfile(saved, source)
+            self.assertEqual(upstream_style(scope, tools), [])
 
 
 if __name__ == '__main__':

@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import json
 import tempfile
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
+from .dependencies import affected
 from .engine import Finding, cppcheck, database, diagnostic_entry, failure, format_file, newest_standard, qmllint, suppressions, tidy, upstream_style
 from .includes import includes
-from .process import Failure
+from .process import Failure, WORK
 from .scope import CPP, QML, Scope, discover
 
 STAGES = ("upstream-style", "policy", "clang-format", "clang-tidy", "cppcheck", "IWYU", "qmllint", "qmlformat")
@@ -20,37 +23,100 @@ def attempt(tool: str, action: Callable[[], list[Finding]]) -> list[Finding]:
         return [failure(tool, error)]
 
 
-def analyze(scope: Scope, tools: dict[str, str], build: Path, fix: bool) -> list[Finding]:
-    findings = attempt("upstream-style", lambda: upstream_style(scope, tools, fix))
+def analyze(scope: Scope, tools: dict[str, str], build: Path, fix: bool, coverage: dict[str, Any] | None = None) -> list[Finding]:
+    artifact_root = Path(tempfile.mkdtemp(prefix='analysis-', dir=WORK))
+    completed: dict[str, set[int]] = {name: set() for name in ('clang-tidy', 'cppcheck', 'IWYU')}
+    dependency_rows: list[dict[str, Any]] = []
+    if coverage is not None:
+        coverage.update({name: {'artifacts': str(artifact_root), 'eligible': scope.files(CPP if name not in ('qmllint', 'qmlformat') else QML, include_deletions=name == 'upstream-style'), 'judged': [], 'translation_units': []} for name in STAGES if name != 'policy'})
+    style_files: set[str] = set()
+    findings = attempt("upstream-style", lambda: upstream_style(scope, tools, fix, style_files))
+    if fix and scope.base:
+        scope = discover(scope.root, scope.base, None)
     findings.extend(attempt("policy", lambda: suppressions(scope)))
     if fix:
         for name in scope.files(CPP | QML):
             findings.extend(attempt("clang-format" if Path(name).suffix.lower() in CPP else "qmlformat", lambda name=name: format_file(scope, name, tools, True)))
+        if scope.base:
+            scope = discover(scope.root, scope.base, None)
     with tempfile.TemporaryDirectory(prefix="lintmax-cpp-") as folder:
         if scope.files(CPP):
             try:
                 entries = database(scope, build)
+                (artifact_root / 'compilation-coverage.json').write_text(json.dumps({'sources': scope.files({'.c', '.cc', '.cpp', '.cxx', '.m', '.mm'}), 'entries': entries}, indent=2) + '\n')
                 compilers = {entry["arguments"][0]: Path(entry["directory"]) for entry in entries}
                 standards = {compiler: newest_standard(compiler, directory) for compiler, directory in compilers.items()}
                 entries = [diagnostic_entry(entry, standards[entry["arguments"][0]]) for entry in entries]
-                findings.extend(attempt("clang-tidy", lambda: tidy(scope, entries, tools, Path(folder), fix)))
-                findings.extend(attempt("cppcheck", lambda: cppcheck(scope, entries, tools, Path(folder))))
-                findings.extend(attempt("IWYU", lambda: includes(scope, entries, tools["include-what-you-use"], fix)))
+                entries, covered = affected(scope, entries, tools, Path(folder))
+                dependency_rows = json.loads((Path(folder) / 'dependency-coverage.json').read_text())
+                (artifact_root / 'dependency-coverage.json').write_bytes((Path(folder) / 'dependency-coverage.json').read_bytes())
+                if coverage is not None:
+                    for name in ('clang-tidy', 'cppcheck', 'IWYU'):
+                        coverage[name]['translation_units'] = [entry['file'] for entry in entries]
+                        coverage[name]['dependencies'] = sorted(covered)
+                if fix:
+                    findings.extend(attempt("clang-tidy", lambda: tidy(scope, entries, tools, Path(folder), True)))
+                    if scope.base:
+                        scope = discover(scope.root, scope.base, None)
+                    findings.extend(attempt("IWYU", lambda: includes(scope, entries, tools["include-what-you-use"], True)))
+                    if scope.base:
+                        scope = discover(scope.root, scope.base, None)
+                else:
+                    actions = {
+                        "clang-tidy": lambda: tidy(scope, entries, tools, Path(folder), False, completed['clang-tidy']),
+                        "cppcheck": lambda: cppcheck(scope, entries, tools, Path(folder), completed['cppcheck']),
+                        "IWYU": lambda: includes(scope, entries, tools["include-what-you-use"], False, completed['IWYU']),
+                    }
+                    with ThreadPoolExecutor(max_workers=3) as workers:
+                        tasks = {workers.submit(attempt, name, action): name for name, action in actions.items()}
+                        for task in as_completed(tasks):
+                            name = tasks[task]
+                            result = task.result()
+                            (artifact_root / f'stage-{name}.json').write_text(json.dumps({'completed_contexts': sorted(completed[name]), 'findings': [finding.__dict__ for finding in result]}, indent=2) + '\n')
+                            findings.extend(result)
             except (Failure, OSError, ValueError, KeyError) as error:
                 findings.extend(failure(tool, error) for tool in ("clang-tidy", "cppcheck", "IWYU"))
     if scope.files(QML):
         findings.extend(attempt("qmllint", lambda: qmllint(scope, tools, fix, build)))
+        if fix and scope.base:
+            scope = discover(scope.root, scope.base, None)
     for name in scope.files(CPP | QML):
-        findings.extend(attempt("clang-format" if Path(name).suffix.lower() in CPP else "qmlformat", lambda name=name: format_file(scope, name, tools, False)))
+        findings.extend(attempt("clang-format" if Path(name).suffix.lower() in CPP else "qmlformat", lambda name=name: format_file(scope, name, tools, fix)))
+    if coverage is not None:
+        for name, row in coverage.items():
+            if name == 'upstream-style':
+                row['eligible'] = sorted(style_files)
+            row['failures'] = [finding.message for finding in findings if finding.tool == name and finding.rule == 'failure']
+            if name in completed:
+                contexts: dict[str, set[int]] = {str(scope.root / path): set() for path in row['eligible']}
+                for dependency in dependency_rows:
+                    for path in dependency['judged']:
+                        contexts[path].add(dependency['context'])
+                row['judged'] = [path for path in row['eligible'] if contexts[str(scope.root / path)] and contexts[str(scope.root / path)] <= completed[name]]
+                row['completed_contexts'] = sorted(completed[name])
+                if len(row['judged']) != len(row['eligible']) and not row['failures']:
+                    finding = failure(name, 'incomplete analysis coverage: ' + ', '.join(sorted(set(row['eligible']) - set(row['judged']))))
+                    findings.append(finding)
+                    row['failures'].append(finding.message)
+            elif not row['failures']:
+                row['judged'] = row['eligible']
+            row['touched'] = scope.files(CPP if name not in ('qmllint', 'qmlformat') else QML, include_deletions=True)
+            row['touched_count'] = len(row['touched'])
+            row['completed_context_count'] = len(completed[name]) if name in completed else 0
+            row['judged_count'] = len(row['judged'])
+            row['eligible_count'] = len(row['eligible'])
+            row['translation_unit_count'] = len(row['translation_units'])
     return list(dict.fromkeys(findings))
 
 
-def gate(root: Path, base: str | None, head: str | None, build: Path, tools: dict[str, str], fix: bool) -> tuple[list[Finding], dict[str, int]]:
+def gate(root: Path, base: str | None, head: str | None, build: Path, tools: dict[str, str], fix: bool, coverage: dict[str, Any] | None = None) -> tuple[list[Finding], dict[str, int]]:
+    if coverage is None:
+        coverage = {}
     scope = discover(root, base, head)
     failures = []
     if fix:
         failures = [finding for finding in analyze(scope, tools, build, True) if finding.rule == "failure"]
         scope = discover(root, base, head)
-    findings = list(dict.fromkeys([*failures, *analyze(scope, tools, build, False)]))
+    findings = list(dict.fromkeys([*failures, *analyze(scope, tools, build, False, coverage)]))
     counts = Counter(finding.tool for finding in findings)
     return findings, {name: counts[name] for name in STAGES}

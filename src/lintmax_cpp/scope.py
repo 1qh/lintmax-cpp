@@ -35,8 +35,8 @@ class Scope:
         spans = self.lines[name]
         return spans is None or any(start <= line <= end for start, end in spans)
 
-    def files(self, suffixes: set[str]) -> list[str]:
-        return sorted(name for name in self.lines if Path(name).suffix.lower() in suffixes)
+    def files(self, suffixes: set[str], *, include_deletions: bool = False) -> list[str]:
+        return sorted(name for name, spans in self.lines.items() if Path(name).suffix.lower() in suffixes and (include_deletions or spans is None or spans))
 
 
 def discover(root: Path, base: str | None, head: str | None) -> Scope:

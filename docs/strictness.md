@@ -1,6 +1,6 @@
 # Strictness
 
-Status: bounded policy approved. Fork proof pending.
+Status: bounded policy. Fork adoption requires complete coverage and zero findings.
 Audit: LLVM 23.1.7, 2026-12-10.
 
 Enable every quality check. Exclude named codebase policy families through this gate alone.
@@ -44,7 +44,7 @@ Standard `main` stays in the global namespace.
 `modernize-use-trailing-return-type` demands a trailing return.
 After that fix, `fuchsia-trailing-return` prohibits the same syntax.
 Excluding codebase families preserves modernize and the C++ Core Guidelines.
-Evidence artifacts: `/tmp/lintmax-cpp-libc-conflict.log`, `/tmp/lintmax-cpp-return-conflict.log`.
+Evidence artifacts: `.work/legacy/lintmax-cpp-libc-conflict.log`, `.work/legacy/lintmax-cpp-return-conflict.log`.
 
 ## Individual exceptions
 
@@ -61,7 +61,7 @@ clang++ -std=c++26 -Weverything -Werror -Wno-c++98-compat -fsyntax-only longlong
 ```
 
 Both inputs are valid current C++. Compatibility warnings demand another language version.
-Observed evidence: `/tmp/lintmax-cpp-exception-evidence/trailing.log` and `/tmp/lintmax-cpp-exception-evidence/longlong.log`.
+Observed evidence: `.work/legacy/lintmax-cpp-exception-evidence/trailing.log` and `.work/legacy/lintmax-cpp-exception-evidence/longlong.log`.
 
 ```text
 error: trailing return types are incompatible with C++98 [-Werror,-Wc++98-compat]
@@ -71,14 +71,52 @@ error: 'long long' is incompatible with C++98 [-Werror,-Wc++98-compat-pedantic]
 Gate diagnostics use `-Wno-c++98-compat -Wno-c++98-compat-pedantic` after enabling every warning.
 No project option grants another exception. Review both exceptions with each LLVM update.
 
-## Owed proof
+## QML compiler exceptions
 
-- Gate current `lite` against its upstream merge base with the fork's CMake database.
-- Generate CMake source prerequisites without fabricating compilation commands.
-- Resolve scoped findings through feature commits.
-- Verify cross-commit runtime self-update and scheduled hosted controls.
+Qt 6.12.1's runtime supports JavaScript exception handling; its ahead-of-time compiler lacks these operations.
+Rule `compiler` remains enabled at error. Exact reports below receive exceptions only on Qt 6.12.1.
+Every Qt update requires a fresh audit.
 
-All 22 local tests pass, including every engine's red, copy restore, green control.
+| Rule and operation | Evidence | Reason |
+| --- | --- | --- |
+| compiler / generate_SetUnwindHandler | Valid `try/finally` below; runtime exit 0 | Install exception handling for valid JavaScript. |
+| compiler / generate_UnwindDispatch | Same input and runtime proof | Complete valid exception handling. |
+| compiler / generate_UnwindToLabel | Same input and runtime proof | Preserve the return through `finally`. |
+| compiler / generate_GetException | Same input and runtime proof | Preserve JavaScript exception state. |
+| compiler / generate_SetException | Same input and runtime proof | Preserve JavaScript exception state. |
+
+```qml
+import QtQuick
+Item {
+    id: root
+    function guarded(): int {
+        try { return 1 } finally { console.log("finally ran") }
+    }
+    Component.onCompleted: {
+        const result = root.guarded()
+        if (result !== 1)
+            throw new Error("wrong result")
+        console.log("runtime-guarded=1")
+        Qt.quit()
+    }
+}
+```
+
+Qt's `qml` executes this input with `QT_QPA_PLATFORM=offscreen` and prints `runtime-guarded=1`.
+With every category at error, `qmllint` reports six unsupported-operation diagnostics covering the five operations above.
+Evidence: `.work/legacy/lintmax-cpp-qml-raw.json`, `.work/legacy/lintmax-cpp-qml-runtime-proof.log`.
+Matching requires rule `compiler` and an exact unsupported-operation message, optionally prefixed with the compiled function name.
+Crashes, unexpected statuses, and other compiler reports fail.
+The real-engine control requires this input green, an unknown identifier red, and copy restoration green.
+
+## Verification contract
+
+- Gate `lite` against its upstream merge base with the fork's CMake database.
+- Generate CMake source prerequisites; fabricated compilation commands cannot grant coverage.
+- Keep scoped fixes in feature commits owned by litebranch.
+- Git self-updates restart across commits; hosted controls exercise current main on schedule.
+
+Local tests pass, including every engine's red, copy restore, green control.
 
 Release gate runs after rebase and before compile or packaging.
 Its refusal test requires wrong-branch, configure, and gate failures to write FAILED and prevent publication.

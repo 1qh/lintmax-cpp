@@ -1,0 +1,17 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "lintmax-cpp"
+version = "0.1.0"
+description = "Maximum-strictness C++ and QML gate"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = ["PyYAML"]
+
+[project.scripts]
+lintmax-cpp = "lintmax_cpp.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/lintmax_cpp"]

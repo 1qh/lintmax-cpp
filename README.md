@@ -1,0 +1,132 @@
+# lintmax-cpp
+
+Maximum-strictness C++ and QML gate. One command. MIT.
+
+Draft: LLVM check conflicts keep the C++ green fixture red. Fork coverage remains incomplete.
+See [strictness decision](docs/strictness.md) before adoption.
+
+Sibling contract: [lintmax-py](https://github.com/1qh/lintmax-py), [lintmax-go](https://github.com/1qh/lintmax-go).
+Also: [lintmax](https://github.com/1qh/lintmax), [lintmax-rs](https://github.com/1qh/lintmax-rs), [lintmax-cs](https://github.com/1qh/lintmax-cs).
+
+## Install
+
+Python 3.11+, Git, Homebrew, and a CMake configure required.
+
+```sh
+uv tool install git+https://github.com/1qh/lintmax-cpp
+cmake -S . -B build.release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DMUSE_COMPILE_USE_UNITY=OFF
+lintmax-cpp fix
+```
+
+Tool refresh installs newest stable LLVM, cppcheck, IWYU, Qt Declarative, and Uncrustify through Homebrew.
+Homebrew on macOS or Linux owns installation; other package managers lack an implemented adapter.
+Missing tools, failed refreshes, stale registry packages, invalid reports, and incomplete analysis fail closed.
+
+## Commands
+
+| Command | Behavior |
+| --- | --- |
+| `lintmax-cpp fix [path]` | Default. Format, apply scoped fixes, then run full gate. |
+| `lintmax-cpp check [path]` | Same checks; target source remains read-only. |
+| `lintmax-cpp version` | Package version. |
+| `lintmax-cpp rules` | Installed clang-tidy checks, QML categories, and stage policy. |
+
+Successful gates print exactly `ok` and exit 0. Failure prints findings to stderr and exits 1.
+Argument errors exit 2. Introspection prints requested data.
+No success cache. Temporary files and tool installation live outside target sources.
+
+```sh
+lintmax-cpp check /path/to/fork --base upstream/4.7 --head lite --build /path/to/fork/build.release
+lintmax-cpp check . --report /tmp/lintmax-cpp.json
+```
+
+`--head` requires that branch checked out. `--base` resolves its merge base with the selected head.
+Changed lines include pending worktree fixes. Added files receive whole-file checks.
+Without `--base`, tracked and unignored new files receive whole-file checks.
+Deleted lines create no diagnostic locations. Missing branches and databases fail; they never mean zero findings.
+`--report` writes counts and findings to an explicitly requested artifact.
+
+## Gate
+
+| Stage | Policy |
+| --- | --- |
+| Upstream style | Run upstream-base `checkcodestyle.cmake` over all touched C++ files in one isolated scan; reject every diff. |
+| Source policy | Reject scoped source suppressions; project rule settings have no authority. |
+| clang-format | Explicit gate style; changed-line mode; no project style inheritance. |
+| clang-tidy | `Checks: '*'`, `WarningsAsErrors: '*'`, all headers, system headers; explicit config; changed-line filter. |
+| Compiler diagnostics | `-Weverything -Werror`; remove warning suppressions from diagnostic database; newest standard accepted by fork compiler. |
+| cppcheck | `--enable=all --inconclusive --check-level=exhaustive --force`; XML findings filtered to changed locations. |
+| IWYU | All suggestions; changed include removals; additions compared against upstream baseline. |
+| qmllint | Discover every installed warning category, including plugins and disabled defaults; elevate each to error. |
+| qmlformat | Ignore project settings; normalize with Qt's parser; compare changes against scope. |
+
+Configure the fork itself to produce `compile_commands.json`; synthetic databases are rejected without CMake configure evidence.
+Changed headers select all translation units. Missing changed sources fail.
+Diagnostic copies preserve build inputs while raising warnings and the C++ standard.
+Tool execution failures remain failures even when another stage cannot run.
+Upstream style runs first. Unit and visual tests remain mandatory release gates outside this static gate.
+
+Formatting fixes stay inside changed lines. Edits crossing that boundary remain findings.
+clang-tidy replacements require every affected line in scope; overlapping fixes fail.
+IWYU compares missing-include suggestions with a checkout of the upstream base because IWYU lacks a line filter.
+Preexisting suggestions outside touched files remain upstream's responsibility.
+Analysis errors outside changed lines still fail when they prevent analysis of our changes.
+cppcheck's location-free `checkersReport` information record describes coverage; diagnostic records remain findings.
+
+## Adoption research
+
+Live registry and release checks: 2026-12-10. Versions below record research; runtime versions float.
+Every job compares two maintained engines or records maintenance limits.
+
+| Job | Pick, newest stable release | Alternative, newest release | Reason |
+| --- | --- | --- | --- |
+| C++ diagnostics | LLVM clang-tidy 23.1.7, 2026-12-02 | GCC analyzer 16.2, 2026-08-07 | LLVM supplies check inventory, compilation databases, line filters, and fixits. GCC lacks equivalent fix coverage. |
+| C++ format | LLVM clang-format 23.1.7, 2026-12-02 | Uncrustify 0.84.0, 2026-11-29 | clang-format supplies line ranges. Uncrustify remains MuseScore's mandatory style floor. |
+| Independent analysis | cppcheck 2.22.0, 2026-09-19 | GCC analyzer 16.2, 2026-08-07 | cppcheck supplies independent analysis, inconclusive findings, and exhaustive checking. GCC remains compiler-coupled. |
+| Includes | IWYU 0.27, 2026-10-05 | clangd include-cleaner 23.1.7, 2026-12-02 | IWYU supplies batch include and declaration replacements. clangd supplies editor diagnostics and navigation. |
+| QML diagnostics | Qt qmllint 6.12.1, 2026-11-24 | Qt QML language server 6.12.1, 2026-11-24 | qmllint supplies batch reports and severity controls. Language server targets editors. |
+| QML format | Qt qmlformat 6.12.1, 2026-11-24 | qmlfmt 1.1.4, 2023-03-29 | Qt maintains parser and formatter together. qmlfmt's latest repository push is 2025-06-09; release cadence trails Qt. |
+
+Release sources: [LLVM](https://github.com/llvm/llvm-project/releases/latest),
+[GCC](https://gcc.gnu.org/gcc-16/), [cppcheck](https://github.com/danmar/cppcheck/releases/latest),
+[Uncrustify](https://github.com/uncrustify/uncrustify/releases/latest), [IWYU](https://include-what-you-use.org/),
+[Qt](https://www.qt.io/blog/qt-6.12.1-released), [qmlfmt](https://github.com/jesperhh/qmlfmt/releases/latest).
+cppcheck's GitHub release date precedes its 2026-09-20 distribution listing; GitHub release timestamp governs this table.
+
+Tool documentation: [clang-tidy](https://clang.llvm.org/extra/clang-tidy/),
+[clang-format](https://clang.llvm.org/docs/ClangFormat.html),
+[cppcheck](https://cppcheck.sourceforge.io/manual.pdf),
+[IWYU](https://github.com/include-what-you-use/include-what-you-use/blob/master/docs/IWYUManual.md),
+[qmllint](https://doc.qt.io/qt-6/qtqml-tooling-qmllint.html),
+[qmlformat](https://doc.qt.io/qt-6/qtqml-tooling-qmlformat.html).
+
+## Updates
+
+Tool refresh checks upstream releases and package registry versions at least daily.
+LLVM's current stable major supplies clang-tidy, clang-format, and clangd together.
+IWYU must match that major. Qt Declarative supplies qmllint and qmlformat together.
+Wildcard check selection and discovered QML categories inherit new rules automatically.
+No project option can disable refresh, analysis, severity, or rule selection.
+Scheduled CI installs the current gate checkout and refreshes tools daily; real-engine tests expose upstream breaks.
+Git-installed gates upgrade themselves through `uv tool upgrade lintmax-cpp` daily and restart when their commit changes.
+Local source installations run that checkout; scheduled CI always checks out the current gate.
+Missing self-update provenance, updater, or failed upgrade fails the gate.
+Upstream breakage requires a forward fix; no downgrade or relaxed check is permitted.
+
+## Exceptions
+
+None. A rule can leave only through a gate-owned entry with reproducer, false-positive evidence, upstream issue, and review date.
+Project configuration and inline suppressions cannot grant exceptions.
+
+## Proof
+
+```sh
+uv sync
+uv run python -m unittest discover -s tests -v
+uv run --with ty ty check src tests
+```
+
+Tests execute real engines. Each tool receives a planted defect, red assertion, restoration by copy, and green assertion.
+Additional guards cover project overrides, wrapped QML category names, changed-line scope, and missing child tools.
+No missing-engine skips.
+Current proof: 12/13 tests pass. clang-tidy's green fixture fails with all rules enabled; assertions remain intact.

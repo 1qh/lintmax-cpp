@@ -1,0 +1,7 @@
+.lane-*.md
+.work/
+.venv/
+__pycache__/
+*.egg-info/
+dist/
+uv.lock

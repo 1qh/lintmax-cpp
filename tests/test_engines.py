@@ -109,6 +109,79 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(errors.getvalue(), '')
         print('full gate: format defect red; check read-only; fix restores green; CLI prints one ok; coverage complete', flush=True)
 
+    def test_source_changes_invalidate_every_count(self) -> None:
+        from lintmax_cpp.gate import analyze
+
+        (self.root / '.gitignore').write_text('build/\n*.saved\n')
+        require(['git', 'init', '--quiet'], self.root)
+        require(['git', 'add', '--', '.gitignore', 'CMakeLists.txt', 'main.cpp', 'Probe.qml'], self.root)
+        require(['git', '-c', 'user.name=lintmax-cpp', '-c', 'user.email=lintmax-cpp@localhost', 'commit', '--quiet', '-m', 'baseline'], self.root)
+        baseline = require(['git', 'rev-parse', 'HEAD'], self.root).strip()
+        saved = self.root / 'source-version.saved'
+        shutil.copyfile(self.source, saved)
+
+        def change(*arguments, **keywords):
+            result = analyze(*arguments, **keywords)
+            self.source.write_text(self.source.read_text().replace('return 0', 'return 1'))
+            if commit:
+                require(['git', 'add', '--', 'main.cpp'], self.root)
+                require(['git', '-c', 'user.name=lintmax-cpp', '-c', 'user.email=lintmax-cpp@localhost', 'commit', '--quiet', '-m', 'concurrent source change'], self.root)
+            return result
+
+        coverage = {}
+        for commit in (False, True):
+            try:
+                with patch('lintmax_cpp.gate.analyze', side_effect=change):
+                    findings, counts = gate(self.root, None, None, self.build, self.tools, False, coverage)
+                self.assertTrue(all(count is None for count in counts.values()), str(counts))
+                self.assertTrue(all(not row['source_stable'] for row in coverage.values()))
+                self.assertTrue(all('source changed during analysis' in finding.message for finding in findings), str(findings))
+            finally:
+                require(['git', 'reset', '--mixed', baseline], self.root)
+                shutil.copyfile(saved, self.source)
+        findings, counts = gate(self.root, None, None, self.build, self.tools, False, coverage)
+        self.assertEqual(findings, [])
+        self.assertTrue(all(count == 0 for count in counts.values()), str(counts))
+        print('source version: concurrent edit and commit invalidate all counts; copy restoration returns green', flush=True)
+
+    def test_source_state_includes_untracked_inputs(self) -> None:
+        from lintmax_cpp.scope import source_state
+
+        require(['git', 'init', '--quiet'], self.root)
+        saved = self.root / 'untracked.saved'
+        shutil.copyfile(self.source, saved)
+        baseline = source_state(self.root)
+        self.source.write_text(self.source.read_text().replace('return 0', 'return 1'))
+        try:
+            self.assertNotEqual(source_state(self.root), baseline)
+        finally:
+            shutil.copyfile(saved, self.source)
+        self.assertEqual(source_state(self.root), baseline)
+
+    def test_work_artifacts_never_enter_source_scope(self) -> None:
+        (self.root / '.gitignore').write_text('build/\n*.saved\n')
+        require(['git', 'init', '--quiet'], self.root)
+        require(['git', 'add', '--', '.gitignore', 'CMakeLists.txt', 'main.cpp', 'Probe.qml'], self.root)
+        work = self.root / '.work'
+        generated = work / 'analysis-old/unit.cpp'
+        generated.parent.mkdir(parents=True)
+        generated.write_text('#error retained native artifact\n')
+        with patch('lintmax_cpp.scope.WORK', work), patch('lintmax_cpp.gate.WORK', work):
+            scope = discover(self.root, None, None)
+            self.assertEqual(scope.files({'.cpp'}), ['main.cpp'])
+            findings, counts = gate(self.root, None, None, self.build, self.tools, False)
+            self.assertEqual(findings, [])
+            self.assertTrue(all(count == 0 for count in counts.values()), str(counts))
+            require(['git', 'add', '--', '.work/analysis-old/unit.cpp'], self.root)
+            try:
+                with self.assertRaises(Failure) as error:
+                    discover(self.root, None, None)
+                self.assertIn('artifact root overlaps tracked source', str(error.exception))
+            finally:
+                require(['git', 'rm', '--cached', '--', '.work/analysis-old/unit.cpp'], self.root)
+            self.assertEqual(discover(self.root, None, None).files({'.cpp'}), ['main.cpp'])
+        print('artifact scope: retained source stays outside scope; tracked source collision red; index restoration green', flush=True)
+
     def test_fix_refreshes_changed_line_spans(self) -> None:
         (self.root / '.gitignore').write_text('build/\n*.saved\n')
         self.source.write_text('int *upstream = 0;\nauto main() -> int\n{\n    return 0;\n}\n')

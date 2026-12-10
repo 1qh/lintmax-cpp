@@ -12,7 +12,7 @@ from .dependencies import affected
 from .engine import Finding, cppcheck, database, diagnostic_entry, failure, format_file, newest_standard, qmllint, suppressions, tidy, upstream_style
 from .includes import includes
 from .process import Failure, WORK
-from .scope import CPP, QML, Scope, discover
+from .scope import CPP, QML, Scope, discover, source_state
 
 STAGES = ("upstream-style", "policy", "clang-format", "clang-tidy", "cppcheck", "IWYU", "qmllint", "qmlformat")
 STAGE_LANGUAGES = {'IWYU': CPP, 'clang-format': CPP, 'clang-tidy': CPP, 'cppcheck': CPP, 'policy': CPP | QML, 'qmlformat': QML, 'qmllint': QML, 'upstream-style': CPP}
@@ -128,13 +128,23 @@ def analyze(scope: Scope, tools: dict[str, str], build: Path, fix: bool, coverag
 def gate(root: Path, base: str | None, head: str | None, build: Path, tools: dict[str, str], fix: bool, coverage: dict[str, Any] | None = None) -> tuple[list[Finding], dict[str, int | None]]:
     if coverage is None:
         coverage = {}
+    initial_state = source_state(root)
+    check_state = initial_state
     scope = discover(root, base, head)
     failures = []
     if fix:
         failures = [finding for finding in analyze(scope, tools, build, True) if finding.rule == "failure"]
+        check_state = source_state(root)
         scope = discover(root, base, head)
     findings = list(dict.fromkeys([*failures, *analyze(scope, tools, build, False, coverage)]))
+    final_state = source_state(root)
+    stable = initial_state[0] == final_state[0] and check_state == final_state
+    if not stable:
+        findings = [failure(name, 'source changed during analysis; discard this run and retry a stable source version') for name in STAGES]
     for name, row in coverage.items():
+        row['source_stable'] = stable
+        row['source_version'] = check_state[0]
+        row['source_digest'] = check_state[1]
         row['failures'] = list(dict.fromkeys(finding.message for finding in findings if finding.tool == name and finding.rule == 'failure'))
     counts = Counter(finding.tool for finding in findings if finding.rule != 'failure')
     return findings, {name: counts[name] if coverage[name]['judged_count'] == coverage[name]['eligible_count'] and not coverage[name]['failures'] else None for name in STAGES}

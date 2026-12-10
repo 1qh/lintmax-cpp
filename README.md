@@ -41,6 +41,11 @@ Each analysis retains separate compilation and dependency manifests; concurrent 
 Each C++ stage retains findings and completed contexts as soon as that stage finishes.
 Compiler inputs, native reports, and per-context IWYU results remain available after analysis exits.
 
+Artifact roots inside a checkout must contain no tracked files; the checkout root itself cannot hold gate artifacts.
+Generated gate inputs never reenter source discovery.
+Counts bind to the source version and digest; an edit or commit during analysis invalidates every count.
+Use an immutable worktree when feature work continues in parallel.
+
 ```sh
 lintmax-cpp check /path/to/fork --base upstream/4.7 --head lite --build /path/to/fork/build.release
 lintmax-cpp check . --report .work/lintmax-cpp.json

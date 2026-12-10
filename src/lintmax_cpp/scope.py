@@ -1,13 +1,31 @@
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from .process import Failure, require
+from .process import Failure, WORK, require
 
 CPP = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".m", ".mm"}
 QML = {".qml", ".js", ".mjs"}
+
+
+def source_state(root: Path) -> tuple[str, str]:
+    status = require(['git', 'status', '--porcelain=v2', '--branch', '--untracked-files=no'], root)
+    revision = '\n'.join(line for line in status.splitlines() if line.startswith(('# branch.oid ', '# branch.head ')))
+    digest = hashlib.sha256(revision.encode())
+    for arguments in (['git', 'diff', '--binary'], ['git', 'diff', '--cached', '--binary']):
+        digest.update(require(arguments, root).encode())
+    names = require(['git', 'ls-files', '--others', '--exclude-standard', '-z'], root).split('\0')
+    for name in sorted(name for name in names if name):
+        path = root / name
+        if WORK.is_relative_to(root) and path.resolve().is_relative_to(WORK):
+            continue
+        digest.update(name.encode())
+        with path.open('rb') as source:
+            digest.update(hashlib.file_digest(source, 'sha256').digest())
+    return revision, digest.hexdigest()
 
 
 @dataclass
@@ -43,6 +61,13 @@ def discover(root: Path, base: str | None, head: str | None) -> Scope:
     actual = Path(require(["git", "rev-parse", "--show-toplevel"], root).strip()).resolve()
     if actual != root:
         raise Failure(f"path must name repository root: {actual}")
+    if root == WORK:
+        raise Failure('artifact root cannot equal the source repository')
+    if WORK.is_relative_to(root):
+        tracked = require(['git', 'ls-files', '--cached', '-z'], root).split('\0')
+        overlapping = [name for name in tracked if name and (root / name).resolve().is_relative_to(WORK)]
+        if overlapping:
+            raise Failure('artifact root overlaps tracked source: ' + ', '.join(overlapping))
     unmerged = require(["git", "diff", "--name-only", "--diff-filter=U", "-z"], root).split("\0")
     conflicts = [name for name in unmerged if name]
     if conflicts:
@@ -53,7 +78,7 @@ def discover(root: Path, base: str | None, head: str | None) -> Scope:
             raise Failure(f"expected branch {head}; found {branch}")
     if not base:
         names = require(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], root).split("\0")
-        return Scope(root, {name: None for name in names if name and (root / name).is_file()}, None)
+        return Scope(root, {name: None for name in names if name and (root / name).is_file() and not (WORK.is_relative_to(root) and (root / name).resolve().is_relative_to(WORK))}, None)
     ancestor = require(["git", "merge-base", base, head or "HEAD"], root).strip()
     names = require(["git", "diff", "--name-only", "--diff-filter=ACMRT", "-z", ancestor], root).split("\0")
     changes: dict[str, list[tuple[int, int]] | None] = {}

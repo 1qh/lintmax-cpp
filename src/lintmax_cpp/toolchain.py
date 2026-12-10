@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .process import Failure, require
 
@@ -14,10 +17,18 @@ TOOLS = ("clang-tidy", "clang-format", "clangd", "clang++", "clang-apply-replace
 
 
 def fetch(url: str) -> object:
-    request = urllib.request.Request(url, headers={"User-Agent": "lintmax-cpp", "Accept": "application/json"})
+    headers = {"User-Agent": "lintmax-cpp", "Accept": "application/json"}
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    parsed = urlsplit(url)
+    if token and parsed.scheme == "https" and parsed.hostname == "api.github.com":
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
             return json.load(response)
+    except urllib.error.HTTPError as error:
+        error.close()
+        raise Failure(f"latest release lookup {url}: {error}") from error
     except (OSError, ValueError) as error:
         raise Failure(f"latest release lookup {url}: {error}") from error
 

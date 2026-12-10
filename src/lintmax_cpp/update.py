@@ -30,7 +30,7 @@ def self_update() -> None:
     if not uv:
         raise Failure("self-update requires uv on PATH")
     before = origin["vcs_info"]["commit_id"]
-    require([uv, "tool", "upgrade", "lintmax-cpp"], cache, timeout=600)
+    require([uv, "tool", "install", "--force", "--upgrade", "git+https://github.com/1qh/lintmax-cpp"], cache, timeout=600)
     updated = importlib.metadata.distribution("lintmax-cpp").read_text("direct_url.json")
     if updated is None:
         raise Failure("self-update lost Git provenance")

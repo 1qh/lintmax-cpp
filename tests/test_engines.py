@@ -22,11 +22,14 @@ def installed() -> dict[str, str]:
 
 
 class EngineTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tools = installed()
+
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory(prefix='lintmax-test-')
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        self.tools = installed()
         self.source = self.root / 'main.cpp'
         self.source.write_text('auto main() -> int\n{\n    return 0;\n}\n')
         self.qml = self.root / 'Probe.qml'

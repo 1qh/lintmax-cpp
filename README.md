@@ -116,7 +116,8 @@ IWYU must match that major. Qt Declarative supplies qmllint and qmlformat togeth
 Wildcard check selection and discovered QML categories inherit new rules automatically.
 No project option can disable refresh, analysis, severity, or rule selection.
 Scheduled CI installs the current gate checkout and refreshes tools daily; real-engine tests expose upstream breaks.
-Git-installed gates upgrade themselves through `uv tool upgrade lintmax-cpp` daily and restart when their commit changes.
+Git-installed gates reinstall floating main through `uv tool install --force --upgrade` daily and restart when their commit changes.
+Installation revision constraints cannot prevent forward updates.
 Local source installations run that checkout; scheduled CI always checks out the current gate.
 Missing self-update provenance, updater, or failed upgrade fails the gate.
 Upstream breakage requires a forward fix; no downgrade or relaxed check is permitted.
@@ -138,4 +139,4 @@ uv run --with ty ty check src tests
 Tests execute real engines. Each tool receives a planted defect, red assertion, restoration by copy, and green assertion.
 Additional guards cover project overrides, wrapped QML category names, changed-line scope, and missing child tools.
 No missing-engine skips.
-Verified locally: 22 tests pass. Fork adoption remains red; no clean-fork proof applies.
+Real-engine controls pass locally. Fork adoption remains red; no clean-fork proof applies.

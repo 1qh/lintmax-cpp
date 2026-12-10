@@ -194,7 +194,7 @@ class EngineTests(unittest.TestCase):
         for identifier in ('noValidConfiguration', 'internalAstError', 'checkersReport'):
             location = '' if identifier == 'checkersReport' else '<location file="upstream.h" line="1"/>'
             message = 'Active checkers: There was critical errors' if identifier == 'checkersReport' else 'No working analysis'
-            report = f'<results><errors><error id="{identifier}" severity="information" msg="{message}">{location}</error></errors></results>'
+            report = f'<results version="2"><cppcheck version="2.22.0"/><errors><error id="{identifier}" severity="information" msg="{message}">{location}</error></errors></results>'
             completed = set()
             with patch('lintmax_cpp.engine.run', return_value=CompletedProcess([], 0, '', report)):
                 findings = cppcheck(self.scope, self.entries, self.tools, self.build, completed)
@@ -203,6 +203,55 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(cppcheck(self.scope, self.entries, self.tools, self.build, completed), [])
         self.assertEqual(completed, {0})
         print('Cppcheck coverage: no valid configuration red; restored real engine green', flush=True)
+
+    def test_cppcheck_rejects_empty_report_schemas(self) -> None:
+        from subprocess import CompletedProcess
+
+        completed = set()
+        for report in ('<other/>', '<results version="2"/>'):
+            with patch('lintmax_cpp.engine.run', return_value=CompletedProcess([], 0, '', report)):
+                with self.assertRaises(Failure):
+                    cppcheck(self.scope, self.entries, self.tools, self.build, completed)
+            self.assertEqual(completed, set())
+        self.assertEqual(cppcheck(self.scope, self.entries, self.tools, self.build, completed), [])
+        self.assertEqual(completed, {0})
+
+    def test_tidy_rejects_empty_report_schemas(self) -> None:
+        from lintmax_cpp.engine import tidy_unit
+
+        for payload in ('{}', '[]', ''):
+            def corrupt(job, tools, folder, line_filter):
+                entry, exported, result = tidy_unit(job, tools, folder, line_filter)
+                exported.write_text(payload)
+                return entry, exported, result
+            completed = set()
+            with patch('lintmax_cpp.engine.tidy_unit', side_effect=corrupt):
+                findings = tidy(self.scope, self.entries, self.tools, self.build, False, completed)
+            self.assertTrue(any(finding.rule == 'failure' for finding in findings), payload)
+            self.assertEqual(completed, set())
+        self.assertEqual(tidy(self.scope, self.entries, self.tools, self.build, False), [])
+
+    def test_qmllint_rejects_empty_report_schemas(self) -> None:
+        from subprocess import CompletedProcess
+
+        for report in ('{}', '{"files": []}', '{"files": [{}]}'):
+            with patch('lintmax_cpp.engine.run', return_value=CompletedProcess([], 0, report, '')):
+                with self.assertRaises(Failure):
+                    qmllint(self.scope, self.tools, False, self.build)
+        self.assertEqual(qmllint(self.scope, self.tools, False, self.build), [])
+
+    def test_qml_syntax_failure_outside_changed_lines(self) -> None:
+        self.scope.lines = {'Probe.qml': [(4, 4)]}
+        saved = self.root / 'qml-syntax.saved'
+        shutil.copyfile(self.qml, saved)
+        self.assertEqual(qmllint(self.scope, self.tools, False, self.build), [])
+        self.qml.write_text('import QtQuick\n\nItem @ {\n}\n')
+        try:
+            findings = qmllint(self.scope, self.tools, False, self.build)
+            self.assertTrue(any(finding.rule == 'failure' for finding in findings), str(findings))
+        finally:
+            shutil.copyfile(saved, self.qml)
+        self.assertEqual(qmllint(self.scope, self.tools, False, self.build), [])
 
     def test_real_cmake_variants_fill_coverage(self) -> None:
         extra = self.root / 'extra.cpp'

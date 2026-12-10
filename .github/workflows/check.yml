@@ -15,13 +15,34 @@ jobs:
     runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@main
+      - name: Cache Homebrew downloads
+        uses: actions/cache@main
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: macos-26-intel-brew-${{ hashFiles('src/lintmax_cpp/toolchain.py') }}
+          restore-keys: macos-26-intel-brew-
       - name: Install updater
         run: brew install uv
       - name: Install current gate
         run: uv sync --upgrade
+      - name: Refresh current toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          uv run python - <<'PY'
+          from lintmax_cpp.toolchain import ensure_latest
+          ensure_latest()
+          PY
       - name: Real engines and mutation controls
         env:
           GH_TOKEN: ${{ github.token }}
         run: uv run python -m unittest discover -s tests -v
       - name: Types
         run: uv run --with ty ty check src tests
+      - name: Preserve failure evidence
+        if: ${{ failure() && hashFiles('.work/*.log') != '' }}
+        uses: actions/upload-artifact@main
+        with:
+          name: failure-evidence
+          path: .work/*.log
+          include-hidden-files: true

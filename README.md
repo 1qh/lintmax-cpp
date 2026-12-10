@@ -55,6 +55,8 @@ Each tool reports judged, eligible, and touched files, plus submitted and comple
 Deletion-only changes remain touched files; own diagnostics require surviving changed lines.
 Upstream style still judges every touched file.
 Incomplete analysis never reports complete coverage.
+Machine reports require their documented containers and diagnostic fields; malformed schemas cannot mean zero findings.
+QML syntax errors block analysis even outside changed lines.
 
 ## Gate
 
@@ -139,6 +141,7 @@ IWYU must match that major. Qt Declarative supplies qmllint and qmlformat togeth
 Wildcard check selection and discovered QML categories inherit new rules automatically.
 No project option can disable refresh, analysis, severity, or rule selection.
 Scheduled CI installs the current gate checkout and refreshes tools daily; real-engine tests expose upstream breaks.
+CI caches Homebrew downloads and refreshes the toolchain before every test run.
 Git-installed gates reinstall floating main through `uv tool install --force --upgrade` daily and restart when their commit changes.
 Installation revision constraints cannot prevent forward updates.
 Local source installations run that checkout; scheduled CI always checks out the current gate.

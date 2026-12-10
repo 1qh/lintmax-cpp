@@ -325,7 +325,13 @@ def tidy(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str], fol
             except yaml.YAMLError as error:
                 findings.append(failure("clang-tidy", f"{entry['file']}: invalid YAML: {error}"))
                 continue
-            diagnostics = report.get("Diagnostics", []) if report else []
+            if not isinstance(report, dict) or not isinstance(report.get('Diagnostics'), list):
+                findings.append(failure('clang-tidy', f'{entry["file"]}: invalid YAML report schema'))
+                continue
+            diagnostics = report['Diagnostics']
+            if any(not isinstance(diagnostic, dict) or not isinstance(diagnostic.get('DiagnosticName'), str) or not isinstance(diagnostic.get('DiagnosticMessage'), dict) or not isinstance(diagnostic['DiagnosticMessage'].get('Message'), str) for diagnostic in diagnostics):
+                findings.append(failure('clang-tidy', f'{entry["file"]}: invalid diagnostic schema'))
+                continue
             blocked = result.returncode not in (0, 1) or any(diagnostic['DiagnosticName'] == 'clang-diagnostic-error' for diagnostic in diagnostics)
             if 'too many errors emitted' in result.stdout + result.stderr:
                 blocked = True
@@ -405,8 +411,16 @@ def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str],
         report = ET.fromstring(result.stderr)
     except ET.ParseError as error:
         raise Failure(f"cppcheck invalid report: {result.stdout}{result.stderr}") from error
+    metadata = report.find('cppcheck')
+    container = report.find('errors')
+    if report.tag != 'results' or report.get('version') != '2' or metadata is None or not metadata.get('version') or container is None:
+        raise Failure('cppcheck invalid XML report schema')
     findings = []
-    errors = report.findall("./errors/error")
+    errors = list(container)
+    if any(error.tag != 'error' or not all(error.get(field) for field in ('id', 'severity', 'msg')) for error in errors):
+        raise Failure('cppcheck invalid diagnostic schema')
+    if any(not location.get('file') or re.fullmatch(r'\d+', location.get('line', '')) is None for error in errors for location in error.findall('location')):
+        raise Failure('cppcheck invalid location schema')
     if result.returncode not in (0, 1) or (result.returncode and not errors):
         raise Failure(f"cppcheck exit {result.returncode}: {result.stdout}{result.stderr}")
     blocked = {'syntaxError', 'internalError', 'internalAstError', 'preprocessorErrorDirective', 'noValidConfiguration'}
@@ -487,14 +501,25 @@ def qmllint(scope: Scope, tools: dict[str, str], fix: bool, build: Path | None =
             report = json.loads(result.stdout)
         except ValueError as error:
             raise Failure(f"qmllint invalid report: {result.stdout}{result.stderr}") from error
-        files = report if isinstance(report, list) else report.get("files", [])
-        messages = [message for file in files for message in file.get("warnings", [])]
+        files = report if isinstance(report, list) else report.get('files') if isinstance(report, dict) else None
+        if not isinstance(files, list) or not files or any(not isinstance(file, dict) or not isinstance(file.get('filename'), str) or not isinstance(file.get('success'), bool) or not isinstance(file.get('warnings'), list) for file in files):
+            raise Failure('qmllint invalid JSON report schema')
+        if not any(Path(file['filename']).resolve() == (scope.root / name).resolve() for file in files):
+            raise Failure(f'qmllint did not report the requested file: {name}')
+        if any(not file['success'] and not file['warnings'] for file in files):
+            raise Failure(f'qmllint did not complete analysis: {name}')
+        messages = [message for file in files for message in file['warnings']]
+        if any(not isinstance(message, dict) or not isinstance(message.get('id'), str) or not isinstance(message.get('message'), str) for message in messages):
+            raise Failure('qmllint invalid diagnostic schema')
         if result.returncode not in (0, 255):
             findings.append(failure("qmllint", f"exit {result.returncode}: {result.stdout}{result.stderr}"))
         if result.returncode and not messages:
             findings.append(failure("qmllint", result.stdout + result.stderr))
         replacements = []
         for message in messages:
+            if message['id'] == 'syntax':
+                findings.append(failure('qmllint', f'analysis blocked in {name}: {message["message"]}'))
+                continue
             if qml_compiler_exception(message, version):
                 continue
             number = int(message.get("line", 0))

@@ -46,12 +46,12 @@ def main(argv: list[str] | None = None) -> int:
             print("qmllint: " + ", ".join(f"{name}=error" for name in qml_categories(tools["qmllint"], root)))
             print("compiler: -Weverything -Werror; C++98 compatibility exceptions: docs/strictness.md")
             print("qmllint compiler exceptions: " + json.dumps({version: sorted(names) for version, names in QML_COMPILER_EXCEPTIONS.items()}, sort_keys=True))
-            print("upstream-style, clang-format, qmlformat, source suppression policy: enabled; codebase policy exclusions: docs/strictness.md")
+            print("upstream-style, clang-format, qmlformat, source suppression policy: enabled; upstream style owns layout on its judged files; exceptions: docs/strictness.md")
             return 0
         coverage: dict[str, Any] = {}
         findings, counts = gate(root, args.base, args.head, (args.build or root / "build.release").resolve(), tools, args.command == "fix", coverage)
         if args.report:
-            args.report.write_text(json.dumps({"coverage": coverage, "counts": counts, "findings": [finding.__dict__ for finding in findings], "policy": {"clang_tidy": json.loads(TIDY_CONFIG), "qml_compiler_exceptions": {version: sorted(names) for version, names in QML_COMPILER_EXCEPTIONS.items()}}, "version": __version__}, indent=2) + "\n")
+            args.report.write_text(json.dumps({"coverage": coverage, "counts": counts, "findings": [finding.__dict__ for finding in findings], "policy": {"clang_tidy": json.loads(TIDY_CONFIG), "layout_owner": "upstream-style on its judged files; clang-format and qmlformat elsewhere", "qml_compiler_exceptions": {version: sorted(names) for version, names in QML_COMPILER_EXCEPTIONS.items()}}, "version": __version__}, indent=2) + "\n")
         if findings:
             for finding in findings:
                 print(finding.text(), file=sys.stderr)

@@ -52,6 +52,7 @@ Deleted lines create no diagnostic locations. Missing branches and databases fai
 `--report` writes coverage, counts, findings, gate version, and clang-tidy policy beneath the artifact root.
 `rules --cmake-include` prints the packaged MuseScore CMake hook path.
 Each tool reports judged, eligible, and touched files, plus submitted and completed compilation contexts.
+Formatter coverage also lists `yielded` files and their `layout_owner`; yielded files never count as formatter judgments.
 Deletion-only changes remain touched files; own diagnostics require surviving changed lines.
 Upstream style still judges every touched file.
 Incomplete analysis never reports complete coverage.
@@ -65,13 +66,13 @@ QML syntax errors block analysis even outside changed lines.
 | --- | --- |
 | Upstream style | Run upstream-base `checkcodestyle.cmake` over all touched C++ files in one isolated scan; reject every diff. |
 | Source policy | Reject scoped source suppressions; project rule settings have no authority. |
-| clang-format | Explicit gate style; changed-line mode; no project style inheritance. |
+| clang-format | Explicit gate style; changed-line mode; no project style inheritance; upstream-owned layout yields. |
 | clang-tidy | Wildcard quality checks, gate-owned codebase policy exclusions, `WarningsAsErrors: '*'`, all headers, system headers; changed-line filter. |
 | Compiler diagnostics | `-Weverything -Werror`; remove project warning suppressions; newest standard accepted by fork compiler; documented C++98 compatibility exceptions. |
 | cppcheck | `--enable=all --inconclusive --check-level=exhaustive --force`; XML findings filtered to changed locations. |
 | IWYU | All suggestions; changed include removals; additions compared against upstream baseline. |
 | qmllint | Discover every installed warning category, including plugins and disabled defaults; elevate each to error. |
-| qmlformat | Ignore project settings; normalize with Qt's parser; compare changes against scope. |
+| qmlformat | Ignore project settings; normalize with Qt's parser; compare changes against scope; upstream-owned layout yields. |
 
 Configure the fork itself to produce `compile_commands.json`; synthetic databases are rejected without CMake configure evidence.
 Isolated scan names cover extra suffixes and uppercase variants; target filenames remain exact.
@@ -90,6 +91,10 @@ The packaged MuseScore CMake hook supplies inactive sources and an orphan header
 Tool execution failures remain failures even when another stage cannot run.
 IWYU attempts every context with bounded concurrency; one failure cannot hide later contexts.
 Upstream style runs first. Unit and visual tests remain mandatory release gates outside this static gate.
+Upstream style owns layout on exactly the files it judges, including touched files without surviving changed lines.
+MuseScore's upstream stage judges C++ and headers; QML remains subject to qmlformat.
+clang-tidy, cppcheck, IWYU, qmllint, and source policy retain their full scope.
+Fix reapplies upstream layout after semantic fixes; check rejects every upstream reformat diff.
 
 Formatting fixes stay inside changed lines. Edits crossing that boundary remain findings.
 clang-tidy replacements require every affected line in scope; overlapping fixes fail.
@@ -104,7 +109,7 @@ Native Objective-C++ crashes fail analysis; [reproducers](docs/native-support.md
 
 ## Adoption research
 
-Live registry and release checks: 2026-12-10. Versions below record research; runtime versions float.
+Live registry and release checks: 2026-12-11. Versions below record research; runtime versions float.
 Every job compares two maintained engines or records maintenance limits.
 
 | Job | Pick, newest stable release | Alternative, newest release | Reason |
@@ -143,6 +148,7 @@ Wildcard check selection and discovered QML categories inherit new rules automat
 No project option can disable refresh, analysis, severity, or rule selection.
 Scheduled CI installs the current gate checkout and refreshes tools daily; real-engine tests expose upstream breaks.
 CI caches Homebrew downloads and refreshes the toolchain before every test run.
+Hosted CI uses macOS 26 on ARM because Homebrew's current stable tools require maintained bottle builders.
 Git-installed gates reinstall floating main through `uv tool install --force --upgrade` daily and restart when their commit changes.
 Installation revision constraints cannot prevent forward updates.
 Local source installations run that checkout; scheduled CI always checks out the current gate.

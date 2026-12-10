@@ -12,15 +12,15 @@ concurrency:
   cancel-in-progress: true
 jobs:
   engines:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@main
       - name: Cache Homebrew downloads
         uses: actions/cache@main
         with:
           path: ~/Library/Caches/Homebrew
-          key: macos-26-intel-brew-${{ hashFiles('src/lintmax_cpp/toolchain.py') }}
-          restore-keys: macos-26-intel-brew-
+          key: macos-26-arm64-brew-${{ hashFiles('src/lintmax_cpp/toolchain.py') }}
+          restore-keys: macos-26-arm64-brew-
       - name: Install updater
         run: brew install uv
       - name: Install current gate

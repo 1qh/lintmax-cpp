@@ -22,7 +22,7 @@ from .process import Failure, require, run
 from .scope import CPP, QML, Scope, run_exists
 from .toolchain import qml_categories
 
-STYLE = json.dumps({"BasedOnStyle": "LLVM", "ColumnLimit": 123, "IndentWidth": 4, "AccessModifierOffset": -4, "DisableFormat": False, "BreakBeforeBraces": "Linux", "PointerAlignment": "Left", "AllowShortFunctionsOnASingleLine": "Empty"})
+STYLE = json.dumps({"BasedOnStyle": "LLVM", "ColumnLimit": 123, "IndentWidth": 4, "DisableFormat": False, "BreakBeforeBraces": "Linux", "PointerAlignment": "Left", "AllowShortFunctionsOnASingleLine": "Empty"})
 POLICY_FAMILIES = ("abseil", "altera", "android", "boost", "darwin", "fuchsia", "google", "linuxkernel", "llvm", "llvmlibc", "zircon")
 TIDY_CHECKS = ",".join(["*", *(f"-{family}-*" for family in POLICY_FAMILIES)])
 TIDY_CONFIG = json.dumps({"Checks": TIDY_CHECKS, "WarningsAsErrors": "*", "HeaderFilterRegex": ".*", "SystemHeaders": True, "InheritParentConfig": False})
@@ -74,7 +74,9 @@ def scoped_format(scope: Scope, name: str, formatted: str, tool: str, fix: bool)
     return findings
 
 
-def format_file(scope: Scope, name: str, tools: dict[str, str], fix: bool) -> list[Finding]:
+def format_file(scope: Scope, name: str, tools: dict[str, str], fix: bool, upstream_files: set[str] | None = None) -> list[Finding]:
+    if upstream_files is not None and name in upstream_files:
+        return []
     path = scope.root / name
     if path.suffix.lower() in CPP:
         tool = "clang-format"

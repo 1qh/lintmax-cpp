@@ -71,6 +71,36 @@ error: 'long long' is incompatible with C++98 [-Werror,-Wc++98-compat-pedantic]
 Gate diagnostics use `-Wno-c++98-compat -Wno-c++98-compat-pedantic` after enabling every warning.
 No project option grants another exception. Review both exceptions with each LLVM update.
 
+## Formatter ownership
+
+Upstream's formatter owns layout on exactly the files judged by the upstream style stage.
+clang-format and qmlformat yield their layout checks only on those files because opposite layout rules cannot share one result.
+Every non-layout check remains enabled with its original scope and severity.
+Project configuration cannot grant this exception; the gate selects files through its upstream stage.
+Review this exception whenever an upstream formatter or either gate formatter updates.
+
+| Losing rule | Evidence | Retained rule and reason |
+| --- | --- | --- |
+| clang-format / layout on upstream-judged files | LLVM 23.1.7 places access labels at column 3; Uncrustify 0.84.0 requires column 1. | Upstream checkcodestyle.cmake; upstream style remains the fork's mandatory floor. |
+| qmlformat / layout on upstream-judged files | Same ownership rule applies only when upstream actually judges QML. MuseScore's current stage judges no QML. | Upstream layout where applicable; every uncovered QML file still receives qmlformat. |
+
+Minimal correct header:
+
+```cpp
+class Probe
+{
+public:
+    auto value() -> int;
+};
+```
+
+Upstream form passes the layout gate. clang-format's column-3 form fails upstream style.
+Copy restoration returns layout checks to green; a QML format defect still fails qmlformat.
+The real-engine control requires complete C++ analyzer coverage across source and header despite the formatter exception.
+Coverage reports list yielded files separately; zero formatter eligibility never claims those files were judged twice.
+Fix reapplies upstream layout after semantic edits to keep its final output under the same policy.
+Evidence: `.work/tests-run4-final.log` and `.work/run4-layout-proof.json`.
+
 ## QML compiler exceptions
 
 Qt 6.12.1's runtime supports JavaScript exception handling; its ahead-of-time compiler lacks these operations.

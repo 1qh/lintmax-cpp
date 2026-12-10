@@ -37,7 +37,7 @@ def analyze(scope: Scope, tools: dict[str, str], build: Path, fix: bool, coverag
     findings.extend(attempt("policy", lambda: suppressions(scope)))
     if fix:
         for name in scope.files(CPP | QML):
-            findings.extend(attempt("clang-format" if Path(name).suffix.lower() in CPP else "qmlformat", lambda name=name: format_file(scope, name, tools, True)))
+            findings.extend(attempt("clang-format" if Path(name).suffix.lower() in CPP else "qmlformat", lambda name=name: format_file(scope, name, tools, True, style_files)))
         if scope.base:
             scope = discover(scope.root, scope.base, None)
     with tempfile.TemporaryDirectory(prefix="lintmax-cpp-") as folder:
@@ -81,12 +81,20 @@ def analyze(scope: Scope, tools: dict[str, str], build: Path, fix: bool, coverag
         findings.extend(attempt("qmllint", lambda: qmllint(scope, tools, fix, build)))
         if fix and scope.base:
             scope = discover(scope.root, scope.base, None)
+    if fix:
+        findings.extend(attempt("upstream-style", lambda: upstream_style(scope, tools, True, style_files)))
+        if scope.base:
+            scope = discover(scope.root, scope.base, None)
     for name in scope.files(CPP | QML):
-        findings.extend(attempt("clang-format" if Path(name).suffix.lower() in CPP else "qmlformat", lambda name=name: format_file(scope, name, tools, fix)))
+        findings.extend(attempt("clang-format" if Path(name).suffix.lower() in CPP else "qmlformat", lambda name=name: format_file(scope, name, tools, fix, style_files)))
     if coverage is not None:
         for name, row in coverage.items():
             if name == 'upstream-style':
                 row['eligible'] = sorted(style_files)
+            if name in ('clang-format', 'qmlformat'):
+                row['yielded'] = sorted(set(row['eligible']) & style_files)
+                row['layout_owner'] = 'upstream-style' if row['yielded'] else None
+                row['eligible'] = sorted(set(row['eligible']) - style_files)
             row['failures'] = [finding.message for finding in findings if finding.tool == name and finding.rule == 'failure']
             if name in completed:
                 contexts: dict[str, set[int]] = {str(scope.root / path): set() for path in row['eligible']}

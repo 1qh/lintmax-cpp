@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from lintmax_cpp.engine import format_file, upstream_style
+from lintmax_cpp.gate import gate
 from lintmax_cpp.process import Failure, require, run as run_child
 from lintmax_cpp.scope import Scope
 from test_engines import installed
@@ -105,10 +106,16 @@ class UpstreamTests(unittest.TestCase):
             self.assertEqual(upstream_style(scope, tools, True), [])
             self.assertEqual(source.read_bytes(), saved.read_bytes())
             source.write_text('class Probe\n{\npublic:\n    auto value() -> int;\n};\n')
-            self.assertEqual(format_file(scope, 'probe.cpp', tools, True), [])
+            style_files: set[str] = set()
+            self.assertEqual(upstream_style(scope, tools, files=style_files), [])
+            self.assertEqual(style_files, {'probe.cpp'})
+            self.assertTrue(format_file(scope, 'probe.cpp', tools, False))
+            shutil.copyfile(source, saved)
+            self.assertEqual(format_file(scope, 'probe.cpp', tools, True, style_files), [])
+            self.assertEqual(source.read_bytes(), saved.read_bytes())
             self.assertEqual(upstream_style(scope, tools), [])
-            self.assertEqual(format_file(scope, 'probe.cpp', tools, False), [])
-            print('access labels: clang-format and upstream style share one fixed point', flush=True)
+            self.assertEqual(format_file(scope, 'probe.cpp', tools, False, style_files), [])
+            print('access labels: upstream owns layout; clang-format yields exactly its judged files', flush=True)
             scope.lines['probe.cpp'] = []
             shutil.copyfile(source, saved)
             source.write_text('class Probe\n{\n  public:\n    auto value() -> int;\n};\n')
@@ -117,6 +124,52 @@ class UpstreamTests(unittest.TestCase):
             finally:
                 shutil.copyfile(saved, source)
             self.assertEqual(upstream_style(scope, tools), [])
+            for path in aliases:
+                if path.name.casefold() != source.name.casefold():
+                    path.unlink()
+            header = root / 'probe.h'
+            shutil.copyfile(source, header)
+            source.write_text('#include "probe.h"\nauto main() -> int\n{\n    return 0;\n}\n')
+            qml = root / 'Probe.qml'
+            qml.write_text('import QtQuick\n\nItem {\n}\n')
+            (root / '.gitignore').write_text('build/\nvendor/\n*.saved\n')
+            project = root / 'CMakeLists.txt'
+            project.write_text('cmake_minimum_required(VERSION 3.22)\nproject(probe LANGUAGES CXX)\nset(CMAKE_EXPORT_COMPILE_COMMANDS ON)\nadd_executable(probe probe.cpp)\n')
+            build = root / 'build'
+            require([tools['cmake'], '-S', str(root), '-B', str(build), '-G', 'Ninja'], root)
+            coverage = {}
+            findings, counts = gate(root, None, None, build, tools, False, coverage)
+            self.assertFalse([finding for finding in findings if finding.tool in {'upstream-style', 'clang-format', 'qmlformat'}], str(findings))
+            self.assertEqual(coverage['clang-format']['eligible_count'], 0)
+            self.assertEqual(coverage['clang-format']['touched_count'], 2)
+            self.assertEqual(coverage['clang-format']['yielded'], ['probe.cpp', 'probe.h'])
+            self.assertEqual(coverage['clang-format']['layout_owner'], 'upstream-style')
+            self.assertEqual(coverage['upstream-style']['judged_count'], 2)
+            self.assertEqual(counts['clang-format'], 0)
+            for tool in ('clang-tidy', 'cppcheck', 'IWYU'):
+                self.assertEqual(coverage[tool]['eligible_count'], 2, tool)
+                self.assertEqual(coverage[tool]['judged_count'], 2, str(findings))
+            self.assertEqual(coverage['qmlformat']['yielded'], [])
+            self.assertEqual(coverage['qmlformat']['judged_count'], 1)
+            qml_saved = root / 'Probe.qml.saved'
+            shutil.copyfile(qml, qml_saved)
+            qml.write_text('import QtQuick\nItem{width:1}\n')
+            try:
+                findings, _ = gate(root, None, None, build, tools, False)
+                self.assertTrue(any(finding.tool == 'qmlformat' for finding in findings), str(findings))
+            finally:
+                shutil.copyfile(qml_saved, qml)
+            header_saved = root / 'probe.h.saved'
+            shutil.copyfile(header, header_saved)
+            require([tools['clang-format'], '-i', '--style={BasedOnStyle: LLVM, IndentWidth: 4}', str(header)], root)
+            try:
+                findings, _ = gate(root, None, None, build, tools, False)
+                self.assertTrue(any(finding.tool == 'upstream-style' and finding.path == 'probe.h' for finding in findings), str(findings))
+            finally:
+                shutil.copyfile(header_saved, header)
+            findings, _ = gate(root, None, None, build, tools, False)
+            self.assertFalse([finding for finding in findings if finding.tool in {'upstream-style', 'clang-format', 'qmlformat'}], str(findings))
+            print('layout ownership: upstream header green; clang form red; uncovered QML defect red; copy restores green; non-layout coverage 2/2', flush=True)
 
 
 if __name__ == '__main__':

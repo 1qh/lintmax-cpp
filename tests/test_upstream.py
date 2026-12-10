@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import shutil
 import tempfile
 import unittest
@@ -33,6 +34,30 @@ class UpstreamTests(unittest.TestCase):
                     content = response.read()
                 self.assertEqual(hashlib.sha256(content).hexdigest(), digest)
                 (scripts / name).write_bytes(content)
+            downloader = scripts / 'download_tools.cmake'
+            original = downloader.read_text()
+            mirrored = original
+            for prefix in ('MF', 'MD'):
+                url = re.search(r'set\(' + prefix + r'_URL "([^"]+)"\)', original)
+                files = re.search(r'set\(' + prefix + r'_FILES\s+(.*?)\)', original, re.DOTALL)
+                self.assertIsNotNone(url)
+                self.assertIsNotNone(files)
+                assert url is not None and files is not None
+                mirror = root / 'vendor' / prefix
+                for name in files[1].split():
+                    destination = mirror / name
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    remote = f'{url[1]}/tools/codestyle/{name}' if prefix == 'MF' else f'{url[1]}/{name}'
+                    with urllib.request.urlopen(remote, timeout=60) as response:
+                        destination.write_bytes(response.read())
+                replacement = mirror.as_uri()
+                if prefix == 'MF':
+                    replacement = (root / 'vendor/MF-root').as_uri()
+                    target = root / 'vendor/MF-root/tools/codestyle'
+                    target.parent.mkdir(parents=True)
+                    target.symlink_to(mirror, target_is_directory=True)
+                mirrored = mirrored.replace(url[1], replacement)
+            downloader.write_text(mirrored)
             source = root / 'probe.cpp'
             source.write_text('int main()\n{\n    return 0;\n}\n')
             require(['git', 'init', '--quiet'], root)

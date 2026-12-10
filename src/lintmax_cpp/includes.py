@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -73,7 +74,7 @@ def context_reports(scope: Scope, entry: dict[str, Any], executable: str, header
         return error
 
 
-def includes(scope: Scope, entries: list[dict[str, Any]], executable: str, fix: bool, completed: set[int] | None = None) -> list[Finding]:
+def includes(scope: Scope, entries: list[dict[str, Any]], executable: str, fix: bool, completed: set[int] | None = None, artifacts: Path | None = None) -> list[Finding]:
     findings = []
     headers = scope.files({".h", ".hh", ".hpp", ".hxx"})
     with tempfile.TemporaryDirectory(prefix="lintmax-iwyu-") as temporary:
@@ -82,8 +83,18 @@ def includes(scope: Scope, entries: list[dict[str, Any]], executable: str, fix: 
             require(["git", "clone", "--quiet", "--shared", "--no-checkout", str(scope.root), str(baseline)], scope.root)
             require(["git", "checkout", "--quiet", "--detach", scope.base], baseline)
         edits: dict[str, set[tuple[str, int, str]]] = {}
+
+        def record(job: tuple[int, dict[str, Any]]) -> tuple[dict[str, list[tuple[str, int, str]]], dict[str, list[tuple[str, int, str]]]] | Exception:
+            index, entry = job
+            result = context_reports(scope, entry, executable, headers, baseline)
+            if artifacts is not None:
+                artifacts.mkdir(parents=True, exist_ok=True)
+                payload = {'file': entry['file'], 'completed': not isinstance(result, Exception), 'error': str(result) if isinstance(result, Exception) else None, 'reports': result if not isinstance(result, Exception) else None}
+                (artifacts / f'context-{index}.json').write_text(json.dumps(payload, indent=2) + '\n')
+            return result
+
         with ThreadPoolExecutor(max_workers=8) as workers:
-            results = list(workers.map(lambda entry: context_reports(scope, entry, executable, headers, baseline), entries))
+            results = list(workers.map(record, enumerate(entries)))
         for index, (entry, result) in enumerate(zip(entries, results)):
             if isinstance(result, Exception):
                 findings.append(Finding('IWYU', entry['file'], 0, 'failure', str(result)))

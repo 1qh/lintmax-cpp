@@ -58,5 +58,25 @@ internalAstError: Bailing out from analysis: Processing Clang AST dump failed: i
 ```
 
 Clang 23.1.7 accepts that context. Cppcheck's checker report confirms critical errors.
-Neither importer grants complete coverage. No parser failure can become a clean finding count.
+Neither importer grants complete coverage for the original compilation database. No parser failure can become a clean finding count.
 Evidence: `.work/cppcheck-rescan.json` and `.work/cppcheck-clang-context.err`.
+
+## Compiler preprocessing
+
+The fork's compiler resolves its actual macros, frameworks, and forced includes before Cppcheck analyzes project bodies.
+Original file and line markers preserve changed-line scope.
+Every project header remains represented, including headers marked as system headers.
+External implementations use Cppcheck's shipped standard and Qt library models.
+[Cppcheck's manual](https://cppcheck.sourceforge.io/manual.html#include-paths), lines 355–361, recommends library models instead of standard-library bodies.
+The `--cppcheck-build-dir` option preserves whole-program checks with parallel analysis; manual lines 407–413 define that requirement.
+
+The project-configuration stub's real context retains 218 project files and completes analysis through this frontend.
+Evidence: `.work/project-preprocessed-run5.log` and `.work/project-preprocessed-run5/err`.
+Native builtin refusal, compiler resolution, a null dereference, and copy restoration form the frontend control.
+Removing a changed header from the retained manifest makes coverage incomplete.
+Each submitted context also requires execution evidence; well-formed empty XML cannot grant coverage by itself.
+Attributed parser failures affect their own contexts; unattributed failures trigger isolated probes.
+Every native failure still fails the gate. Complete fork coverage remains required.
+
+Eight coverage guards have negative mutation controls; each detected defect passes after copy restoration.
+Evidence: `.work/mutations-run5/audit.json` and each control's red and restored logs.

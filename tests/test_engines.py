@@ -90,6 +90,8 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(coverage['upstream-style']['judged_count'], 0)
         artifact_root = Path(coverage['clang-tidy']['artifacts'])
         original_manifest = (artifact_root / 'compilation-coverage.json').read_bytes()
+        self.assertTrue((artifact_root / 'tidy-unit-0/output.log').is_file())
+        self.assertTrue((artifact_root / 'cppcheck.stderr.xml').is_file())
         for name in ('clang-tidy', 'cppcheck', 'IWYU'):
             stage = json.loads((artifact_root / f'stage-{name}.json').read_text())
             self.assertEqual(stage['completed_contexts'], [0], name)
@@ -205,6 +207,114 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(cppcheck(self.scope, self.entries, self.tools, self.build, completed), [])
         self.assertEqual(completed, {0})
         print('Cppcheck coverage: no valid configuration red; restored real engine green', flush=True)
+
+    def test_cppcheck_failed_context_preserves_other_coverage(self) -> None:
+        other = self.root / 'other.cpp'
+        other.write_text('auto other() -> int { return 0; }\n')
+        project = self.root / 'CMakeLists.txt'
+        project.write_text(project.read_text() + 'add_library(other OBJECT other.cpp)\n')
+        require([self.tools['cmake'], '-S', str(self.root), '-B', str(self.build)], self.root)
+        self.scope.lines['other.cpp'] = None
+        entries = [diagnostic_entry(entry, self.standard) for entry in database(self.scope, self.build)]
+        saved = self.root / 'cppcheck-context.saved'
+        shutil.copyfile(self.source, saved)
+        self.source.write_text('#error invalid CMake context\n')
+        completed: set[int] = set()
+        try:
+            findings = cppcheck(self.scope, entries, self.tools, self.build, completed)
+            self.assertTrue(any(finding.rule == 'failure' for finding in findings), str(findings))
+            self.assertEqual(completed, {index for index, entry in enumerate(entries) if entry['file'] == str(other)})
+            manifests = [json.loads(path.read_text()) for path in self.build.glob('cppcheck-unit-*/coverage.json')]
+            self.assertEqual(len(manifests), 2)
+            self.assertEqual(sum(manifest['completed'] for manifest in manifests), 1)
+        finally:
+            shutil.copyfile(saved, self.source)
+        completed.clear()
+        self.assertFalse(any(finding.rule == 'failure' for finding in cppcheck(self.scope, entries, self.tools, self.build, completed)))
+        self.assertEqual(completed, set(range(len(entries))))
+        print('Cppcheck contexts: invalid unit red; valid sibling retains coverage; copy restore green', flush=True)
+
+    def test_cppcheck_uses_compiler_features_and_library_models(self) -> None:
+        from lintmax_cpp.engine import cppcheck_batch
+
+        self.source.write_text('#include <memory>\n#if __has_cpp_attribute(fallthrough)\nauto main() -> int { auto value = std::make_unique<int>(0); return *value; }\n#else\n#error compiler attribute unavailable\n#endif\n')
+        native = cppcheck_batch(self.scope, self.entries, self.tools, self.build)
+        self.assertTrue(any(finding.rule == 'failure' for finding in native), str(native))
+        self.control('cppcheck', self.source, '#include <memory>\n#if __has_cpp_attribute(fallthrough)\nauto main() -> int { int* value = nullptr; return *value; }\n#else\n#error compiler attribute unavailable\n#endif\n', lambda: cppcheck(self.scope, self.entries, self.tools, self.build))
+        print('Cppcheck frontend: native builtin failure red; real compiler preprocessing and standard model green', flush=True)
+
+    def test_cppcheck_models_ignore_project_config(self) -> None:
+        (self.root / 'qt.cfg').write_text('<invalid project model>')
+        (self.root / 'std.cfg').write_text('<invalid project model>')
+        self.control('cppcheck', self.source, 'auto main() -> int { int* value = nullptr; return *value; }\n', lambda: cppcheck(self.scope, self.entries, self.tools, self.build))
+
+    def test_cppcheck_retained_headers_define_coverage(self) -> None:
+        from lintmax_cpp.preprocess import cppcheck_source
+
+        header = self.root / 'probe.h'
+        header.write_text('#pragma once\ninline constexpr int result = 0;\n')
+        self.source.write_text('#include "probe.h"\nauto main() -> int\n{\n    return result;\n}\n')
+        (self.root / '.gitignore').write_text('build/\n')
+        require(['git', 'init', '--quiet'], self.root)
+        require(['git', 'add', '--', '.gitignore', 'main.cpp', 'probe.h', 'Probe.qml', 'CMakeLists.txt'], self.root)
+
+        def omit(root, entry, folder):
+            result = cppcheck_source(root, entry, folder)
+            path = folder / 'sources.json'
+            manifest = json.loads(path.read_text())
+            manifest['retained'].remove(str(header))
+            path.write_text(json.dumps(manifest))
+            return result
+
+        coverage = {}
+        with patch('lintmax_cpp.engine.cppcheck_source', side_effect=omit):
+            findings, counts = gate(self.root, None, None, self.build, self.tools, False, coverage)
+        self.assertIsNone(counts['cppcheck'], str(findings))
+        self.assertEqual(coverage['cppcheck']['judged_count'], 1)
+        self.assertEqual(coverage['cppcheck']['eligible_count'], 2)
+        findings, counts = gate(self.root, None, None, self.build, self.tools, False, coverage)
+        self.assertEqual(counts['cppcheck'], 0, str(findings))
+        self.assertEqual(coverage['cppcheck']['judged_count'], 2)
+        print('Cppcheck input coverage: omitted changed header red; restored compiler manifest green', flush=True)
+
+    def test_cppcheck_requires_execution_evidence(self) -> None:
+        from lintmax_cpp.engine import cppcheck_batch
+        from subprocess import CompletedProcess
+
+        report = '<results version="2"><cppcheck version="2.22.0"/><errors/></results>'
+        completed: set[int] = set()
+        with patch('lintmax_cpp.engine.run', return_value=CompletedProcess([], 0, '', report)):
+            findings = cppcheck_batch(self.scope, self.entries, self.tools, self.build, completed)
+        self.assertEqual(completed, set())
+        self.assertTrue(any(finding.rule == 'failure' for finding in findings), str(findings))
+        self.assertEqual(cppcheck_batch(self.scope, self.entries, self.tools, self.build, completed), [])
+        self.assertEqual(completed, {0})
+        print('Cppcheck execution: empty success report red; restored real execution green', flush=True)
+
+    def test_cppcheck_attributes_parser_failures_to_contexts(self) -> None:
+        from lintmax_cpp.engine import cppcheck_batch
+        from subprocess import CompletedProcess
+
+        other = self.root / 'other.cpp'
+        other.write_text('auto other() -> int { return 0; }\n')
+        first = self.entries[0]
+        second = {**first, 'file': str(other), 'arguments': [str(other) if argument == str(self.source) else argument for argument in first['arguments']]}
+        entries = [first, second]
+        report = f'<results version="2"><cppcheck version="2.22.0"/><errors><error id="unknownMacro" severity="error" msg="Configuration required" file0="{self.source}"><location file="upstream.h" line="1"/></error><error id="checkersReport" severity="information" msg="Active checkers: There was critical errors"/></errors></results>'
+        output = f'Checking {self.source} ...\nChecking {other} ...\n'
+        completed: set[int] = set()
+        blocked: set[int] = set()
+        with patch('lintmax_cpp.engine.run', return_value=CompletedProcess([], 1, output, report)):
+            findings = cppcheck_batch(self.scope, entries, self.tools, self.build, completed, blocked)
+        self.assertTrue(any(finding.rule == 'failure' for finding in findings), str(findings))
+        self.assertEqual(completed, {1})
+        self.assertEqual(blocked, {0})
+        completed.clear()
+        blocked.clear()
+        self.assertEqual(cppcheck_batch(self.scope, entries, self.tools, self.build, completed, blocked), [])
+        self.assertEqual(completed, {0, 1})
+        self.assertEqual(blocked, set())
+        print('Cppcheck attribution: one failed context red; sibling remains judged; restored real execution green', flush=True)
 
     def test_cppcheck_rejects_empty_report_schemas(self) -> None:
         from subprocess import CompletedProcess
@@ -384,10 +494,13 @@ class EngineTests(unittest.TestCase):
         self.source.write_text('#error blocked first context\n')
         try:
             completed = set()
-            findings = includes(scope, entries, self.tools['include-what-you-use'], False, completed)
+            findings = includes(scope, entries, self.tools['include-what-you-use'], False, completed, self.build / 'IWYU')
             self.assertTrue(any(finding.rule == 'failure' for finding in findings))
             self.assertTrue(any(finding.path == 'second.cpp' and finding.rule == 'remove' for finding in findings))
             self.assertEqual(completed, {1})
+            manifests = [json.loads(path.read_text()) for path in (self.build / 'IWYU').glob('context-*.json')]
+            self.assertEqual(len(manifests), 2)
+            self.assertEqual(sum(manifest['completed'] for manifest in manifests), 1)
         finally:
             shutil.copyfile(saved, self.source)
         findings = includes(scope, entries, self.tools['include-what-you-use'], False)

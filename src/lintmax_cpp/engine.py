@@ -19,6 +19,7 @@ from pygments.lexers import get_lexer_by_name
 from pygments.token import Comment
 
 from .process import Failure, require, run
+from .preprocess import cppcheck_source
 from .scope import CPP, QML, Scope, run_exists
 from .toolchain import qml_categories
 
@@ -282,7 +283,7 @@ def diagnostic_entry(entry: dict[str, Any], standard: str) -> dict[str, Any]:
             args.append(arg)
     if cxx:
         args.append(f"-std={standard}")
-    args.extend(["-Weverything", "-Werror"])
+    args.extend(["-Weverything", "-Werror", '-ferror-limit=0'])
     if cxx:
         args.extend(["-Wno-c++98-compat", "-Wno-c++98-compat-pedantic"])
     return {**entry, "file": str(Path(entry["file"]).resolve()), "arguments": args}
@@ -405,10 +406,16 @@ def cppcheck_entry(entry: dict[str, Any]) -> dict[str, Any]:
     return {**entry, 'arguments': arguments}
 
 
-def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str], folder: Path, completed: set[int] | None = None) -> list[Finding]:
+def cppcheck_batch(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str], folder: Path, completed: set[int] | None = None, blocked_contexts: set[int] | None = None) -> list[Finding]:
     path = folder / "cppcheck-db.json"
     path.write_text(json.dumps([cppcheck_entry(entry) for entry in entries]))
-    result = run([tools["cppcheck"], f"--project={path}", "--enable=all", "--inconclusive", "--check-level=exhaustive", "--force", "--error-exitcode=1", "--xml", "--xml-version=2"], scope.root)
+    build = folder / 'cppcheck-build'
+    build.mkdir(exist_ok=True)
+    workers = min(8, os.cpu_count() or 1, len(entries))
+    model = Path(tools['cppcheck']).resolve().parents[1] / 'share/cppcheck/cfg/qt.cfg'
+    result = run([tools["cppcheck"], f"--project={path}", f'--cppcheck-build-dir={build}', f'-j{workers}', f'--library={model}', "--enable=all", "--inconclusive", "--check-level=exhaustive", "--force", "--error-exitcode=1", "--xml", "--xml-version=2"], folder, timeout=600 * ((len(entries) + workers - 1) // workers))
+    (folder / 'cppcheck.stdout.log').write_text(result.stdout)
+    (folder / 'cppcheck.stderr.xml').write_text(result.stderr)
     try:
         report = ET.fromstring(result.stderr)
     except ET.ParseError as error:
@@ -425,10 +432,24 @@ def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str],
         raise Failure(f'cppcheck invalid location schema\n{result.stdout}{result.stderr}')
     if result.returncode not in (0, 1) or (result.returncode and not errors):
         raise Failure(f"cppcheck exit {result.returncode}: {result.stdout}{result.stderr}")
-    blocked = {'syntaxError', 'internalError', 'internalAstError', 'preprocessorErrorDirective', 'noValidConfiguration'}
+    blocked = {'syntaxError', 'internalError', 'internalAstError', 'preprocessorErrorDirective', 'noValidConfiguration', 'unknownMacro', 'missingFile'}
     critical = any(error.get('id') == 'checkersReport' and 'critical errors' in error.get('msg', '').lower() for error in errors)
-    if completed is not None and not critical and not any(error.get('id') in blocked for error in errors):
-        completed.update(range(len(entries)))
+    blockers = [error for error in errors if error.get('id') in blocked]
+    by_file = {str(Path(entry['file']).resolve()): index for index, entry in enumerate(entries)}
+    attributed = set()
+    for error in blockers:
+        filename = error.get('file0')
+        if filename is not None and filename in by_file:
+            attributed.add(by_file[filename])
+    attributable = all(error.get('file0') in by_file for error in blockers) and (not critical or bool(blockers))
+    attempted = {index for index, entry in enumerate(entries) if re.search(rf'(?m)^Checking {re.escape(entry["file"])}(?:\s|:|\.\.\.)', result.stdout)}
+    if attributable:
+        if completed is not None:
+            completed.update(attempted - attributed)
+        if blocked_contexts is not None:
+            blocked_contexts.update(attributed)
+    if attempted != set(range(len(entries))):
+        findings.append(failure('cppcheck', 'analysis omitted submitted contexts: ' + ', '.join(entry['file'] for index, entry in enumerate(entries) if index not in attempted)))
     for error in errors:
         if error.get("id") == "checkersReport" and error.get("severity") == "information" and not error.findall("location"):
             if 'critical errors' in error.get('msg', '').lower():
@@ -444,6 +465,66 @@ def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str],
         elif error.get("id") in blocked:
             findings.append(failure("cppcheck", f"analysis blocked: {error.get('msg')}"))
     return list(dict.fromkeys(findings))
+
+
+def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str], folder: Path, completed: set[int] | None = None) -> list[Finding]:
+    judged_contexts: set[int] = set()
+
+    def finish() -> list[Finding]:
+        for index, entry in enumerate(entries):
+            directory = folder / f'cppcheck-unit-{index}'
+            directory.mkdir(exist_ok=True)
+            (directory / 'coverage.json').write_text(json.dumps({'file': entry['file'], 'completed': index in judged_contexts}, indent=2) + '\n')
+        if completed is not None:
+            completed.update(judged_contexts)
+        return list(dict.fromkeys(findings))
+
+    def prepare(job: tuple[int, dict[str, Any]]) -> tuple[int, dict[str, Any] | Failure]:
+        index, entry = job
+        try:
+            return index, cppcheck_source(scope.root, entry, folder / f'cppcheck-source-{index}')
+        except (Failure, OSError, ValueError, KeyError, TypeError) as error:
+            return index, Failure(str(error))
+
+    findings = []
+    prepared = []
+    original_indices = []
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as workers:
+        for index, result in workers.map(prepare, enumerate(entries)):
+            if isinstance(result, Failure):
+                findings.append(failure('cppcheck', result))
+            else:
+                original_indices.append(index)
+                prepared.append(result)
+    if not prepared:
+        return finish()
+    batch_completed: set[int] = set()
+    batch_blocked: set[int] = set()
+    findings.extend(cppcheck_batch(scope, prepared, tools, folder, batch_completed, batch_blocked))
+    judged_contexts.update(original_indices[index] for index in batch_completed)
+    if batch_completed | batch_blocked == set(range(len(prepared))):
+        return finish()
+    if len(prepared) <= 1:
+        return finish()
+
+    def unit(job: tuple[int, dict[str, Any]]) -> tuple[int, bool, list[Finding]]:
+        index, entry = job
+        directory = folder / f'cppcheck-unit-{original_indices[index]}'
+        directory.mkdir(exist_ok=True)
+        judged: set[int] = set()
+        try:
+            result = cppcheck_batch(scope, [entry], tools, directory, judged)
+        except (Failure, OSError, ValueError, KeyError, TypeError) as error:
+            result = [failure('cppcheck', f'{entry["file"]}: {error}')]
+        (directory / 'findings.json').write_text(json.dumps([finding.__dict__ for finding in result], indent=2) + '\n')
+        return index, 0 in judged, result
+
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as workers:
+        for index, judged, result in workers.map(unit, ((index, entry) for index, entry in enumerate(prepared) if index not in batch_completed | batch_blocked)):
+            if judged:
+                judged_contexts.add(original_indices[index])
+            findings.extend(result)
+    return finish()
 
 
 def qml_edits(scope: Scope, suggestion: dict[str, Any]) -> list[tuple[Path, int, int, str]]:

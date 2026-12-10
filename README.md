@@ -39,6 +39,7 @@ Installed gates use `.work/` beneath the invocation directory.
 Child temporary directories inherit that root. Package managers retain their installation directories.
 Each analysis retains separate compilation and dependency manifests; concurrent runs cannot overwrite another run's evidence.
 Each C++ stage retains findings and completed contexts as soon as that stage finishes.
+Compiler inputs, native reports, and per-context IWYU results remain available after analysis exits.
 
 ```sh
 lintmax-cpp check /path/to/fork --base upstream/4.7 --head lite --build /path/to/fork/build.release
@@ -69,7 +70,7 @@ QML syntax errors block analysis even outside changed lines.
 | clang-format | Explicit gate style; changed-line mode; no project style inheritance; upstream-owned layout yields. |
 | clang-tidy | Wildcard quality checks, gate-owned codebase policy exclusions, `WarningsAsErrors: '*'`, all headers, system headers; changed-line filter. |
 | Compiler diagnostics | `-Weverything -Werror`; remove project warning suppressions; newest standard accepted by fork compiler; documented C++98 compatibility exceptions. |
-| cppcheck | `--enable=all --inconclusive --check-level=exhaustive --force`; XML findings filtered to changed locations. |
+| cppcheck | `--enable=all --inconclusive --check-level=exhaustive --force`; compiler preprocessing, shipped library models, whole-program analysis; XML findings filtered to changed locations. |
 | IWYU | All suggestions; changed include removals; additions compared against upstream baseline. |
 | qmllint | Discover every installed warning category, including plugins and disabled defaults; elevate each to error. |
 | qmlformat | Ignore project settings; normalize with Qt's parser; compare changes against scope; upstream-owned layout yields. |
@@ -78,7 +79,18 @@ Configure the fork itself to produce `compile_commands.json`; synthetic database
 Isolated scan names cover extra suffixes and uppercase variants; target filenames remain exact.
 Missing generated CMake sources fail the gate; prepare their build prerequisites before invoking it.
 Diagnostic commands replace binary precompiled headers with CMake's textual header because diagnostics raise the language standard.
-Cppcheck receives driver include arguments; Clang tools retain explicit frontend includes to avoid incompatible binary PCH discovery.
+
+The compiler resolves forced includes before Cppcheck; Clang tools retain explicit frontend includes to avoid incompatible binary PCH discovery.
+Cppcheck receives every project body from the real compiler's preprocessing, with original file and line markers.
+Shipped standard and Qt library models represent external implementations, following Cppcheck's documented include guidance.
+Project headers remain included even when the compiler marks them as system headers.
+Coverage requires each changed dependency in that context's retained source manifest.
+
+Parallel Cppcheck uses a build directory to retain whole-program analysis.
+An attributed parser failure removes coverage from its own context; unassigned failures require isolated context probes.
+Every submitted context must appear in Cppcheck's execution output before receiving coverage.
+Models load from the managed installation inside a private analysis directory; project `qt.cfg` and `std.cfg` files have no authority.
+
 LLVM's dependency scanner reads every CMake compilation context with the diagnostic language standard.
 Every context reaching changed headers or containing changed source enters all three C++ analyzers.
 Missing changed sources and headers unreachable from every compilation context fail.

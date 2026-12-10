@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import tempfile
 from collections import Counter
@@ -40,7 +41,7 @@ def analyze(scope: Scope, tools: dict[str, str], build: Path, fix: bool, coverag
             findings.extend(attempt("clang-format" if Path(name).suffix.lower() in CPP else "qmlformat", lambda name=name: format_file(scope, name, tools, True, style_files)))
         if scope.base:
             scope = discover(scope.root, scope.base, None)
-    with tempfile.TemporaryDirectory(prefix="lintmax-cpp-") as folder:
+    with contextlib.nullcontext(str(artifact_root)) as folder:
         if scope.files(CPP):
             try:
                 entries = database(scope, build)
@@ -59,14 +60,14 @@ def analyze(scope: Scope, tools: dict[str, str], build: Path, fix: bool, coverag
                     findings.extend(attempt("clang-tidy", lambda: tidy(scope, entries, tools, Path(folder), True)))
                     if scope.base:
                         scope = discover(scope.root, scope.base, None)
-                    findings.extend(attempt("IWYU", lambda: includes(scope, entries, tools["include-what-you-use"], True)))
+                    findings.extend(attempt("IWYU", lambda: includes(scope, entries, tools["include-what-you-use"], True, artifacts=artifact_root / 'IWYU')))
                     if scope.base:
                         scope = discover(scope.root, scope.base, None)
                 else:
                     actions = {
                         "clang-tidy": lambda: tidy(scope, entries, tools, Path(folder), False, completed['clang-tidy']),
                         "cppcheck": lambda: cppcheck(scope, entries, tools, Path(folder), completed['cppcheck']),
-                        "IWYU": lambda: includes(scope, entries, tools["include-what-you-use"], False, completed['IWYU']),
+                        "IWYU": lambda: includes(scope, entries, tools["include-what-you-use"], False, completed['IWYU'], artifact_root / 'IWYU'),
                     }
                     with ThreadPoolExecutor(max_workers=3) as workers:
                         tasks = {workers.submit(attempt, name, action): name for name, action in actions.items()}
@@ -98,10 +99,16 @@ def analyze(scope: Scope, tools: dict[str, str], build: Path, fix: bool, coverag
             row['failures'] = [finding.message for finding in findings if finding.tool == name and finding.rule == 'failure']
             if name in completed:
                 contexts: dict[str, set[int]] = {str(scope.root / path): set() for path in row['eligible']}
+                retained: dict[int, set[str]] = {}
+                if name == 'cppcheck':
+                    for index in completed[name]:
+                        manifest = json.loads((artifact_root / f'cppcheck-source-{index}/sources.json').read_text())
+                        retained[index] = set(manifest['retained'])
+                    row['retained_sources'] = {str(index): sorted(paths) for index, paths in retained.items()}
                 for dependency in dependency_rows:
                     for path in dependency['judged']:
                         contexts[path].add(dependency['context'])
-                row['judged'] = [path for path in row['eligible'] if contexts[str(scope.root / path)] and contexts[str(scope.root / path)] <= completed[name]]
+                row['judged'] = [path for path in row['eligible'] if contexts[str(scope.root / path)] and contexts[str(scope.root / path)] <= completed[name] and (name != 'cppcheck' or all(str(scope.root / path) in retained[index] for index in contexts[str(scope.root / path)]))]
                 row['completed_contexts'] = sorted(completed[name])
                 if len(row['judged']) != len(row['eligible']) and not row['failures']:
                     finding = failure(name, 'incomplete analysis coverage: ' + ', '.join(sorted(set(row['eligible']) - set(row['judged']))))

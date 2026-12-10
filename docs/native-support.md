@@ -45,3 +45,18 @@ include-what-you-use -std=c++2c -isysroot "$sdk" -mmacosx-version-min=14.0 bridg
 
 Evidence: `.work/objc-crash-control/results.json`, compiler output, and native crash logs in the same directory.
 Tool updates require these inputs to finish before fork coverage can include their contexts.
+
+## Cppcheck importers
+
+Cppcheck 2.22.0's native project importer cannot resolve the fork's Qt framework macro context.
+Native and Qt-library probes both report syntax errors and no valid configuration.
+The experimental Clang importer loses required driver flags from the compilation database.
+A compiler wrapper preserving the complete CMake context reaches another failure:
+
+```text
+internalAstError: Bailing out from analysis: Processing Clang AST dump failed: invalid AST location: <<scratch space>
+```
+
+Clang 23.1.7 accepts that context. Cppcheck's checker report confirms critical errors.
+Neither importer grants complete coverage. No parser failure can become a clean finding count.
+Evidence: `.work/cppcheck-rescan.json` and `.work/cppcheck-clang-context.err`.

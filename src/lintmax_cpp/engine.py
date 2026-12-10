@@ -409,11 +409,14 @@ def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str],
     errors = report.findall("./errors/error")
     if result.returncode not in (0, 1) or (result.returncode and not errors):
         raise Failure(f"cppcheck exit {result.returncode}: {result.stdout}{result.stderr}")
-    blocked = {'syntaxError', 'internalError', 'preprocessorErrorDirective', 'noValidConfiguration'}
-    if completed is not None and not any(error.get('id') in blocked for error in errors):
+    blocked = {'syntaxError', 'internalError', 'internalAstError', 'preprocessorErrorDirective', 'noValidConfiguration'}
+    critical = any(error.get('id') == 'checkersReport' and 'critical errors' in error.get('msg', '').lower() for error in errors)
+    if completed is not None and not critical and not any(error.get('id') in blocked for error in errors):
         completed.update(range(len(entries)))
     for error in errors:
         if error.get("id") == "checkersReport" and error.get("severity") == "information" and not error.findall("location"):
+            if 'critical errors' in error.get('msg', '').lower():
+                findings.append(failure('cppcheck', error.get('msg', 'critical checker failure')))
             continue
         locations = error.findall("location")
         selected = [location for location in locations if scope.contains(location.get("file", ""), int(location.get("line", "0")))]

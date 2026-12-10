@@ -191,12 +191,15 @@ class EngineTests(unittest.TestCase):
     def test_cppcheck_no_configuration_is_not_coverage(self) -> None:
         from subprocess import CompletedProcess
 
-        report = '<results><errors><error id="noValidConfiguration" severity="information" msg="No working configuration"><location file="upstream.h" line="1"/></error></errors></results>'
-        completed = set()
-        with patch('lintmax_cpp.engine.run', return_value=CompletedProcess([], 0, '', report)):
-            findings = cppcheck(self.scope, self.entries, self.tools, self.build, completed)
-        self.assertEqual(completed, set())
-        self.assertTrue(any(finding.rule == 'failure' for finding in findings))
+        for identifier in ('noValidConfiguration', 'internalAstError', 'checkersReport'):
+            location = '' if identifier == 'checkersReport' else '<location file="upstream.h" line="1"/>'
+            message = 'Active checkers: There was critical errors' if identifier == 'checkersReport' else 'No working analysis'
+            report = f'<results><errors><error id="{identifier}" severity="information" msg="{message}">{location}</error></errors></results>'
+            completed = set()
+            with patch('lintmax_cpp.engine.run', return_value=CompletedProcess([], 0, '', report)):
+                findings = cppcheck(self.scope, self.entries, self.tools, self.build, completed)
+            self.assertEqual(completed, set(), identifier)
+            self.assertTrue(any(finding.rule == 'failure' for finding in findings), identifier)
         self.assertEqual(cppcheck(self.scope, self.entries, self.tools, self.build, completed), [])
         self.assertEqual(completed, {0})
         print('Cppcheck coverage: no valid configuration red; restored real engine green', flush=True)

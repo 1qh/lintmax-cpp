@@ -95,6 +95,7 @@ Preexisting suggestions outside touched files remain upstream's responsibility.
 Analysis errors outside changed lines still fail when they prevent analysis of our changes.
 cppcheck's location-free `checkersReport` information record describes coverage; diagnostic records remain findings.
 `noValidConfiguration` prevents coverage credit even when Cppcheck exits zero.
+Internal AST failures and critical checker reports also prevent coverage credit.
 Native Objective-C++ crashes fail analysis; [reproducers](docs/native-support.md) grant no rule exceptions.
 
 ## Adoption research
@@ -158,6 +159,7 @@ uv run --with ty ty check src tests
 ```
 
 Tests execute real engines. Each tool receives a planted defect, red assertion, restoration by copy, and green assertion.
+The style fixture fetches pinned upstream assets once and mirrors their transport locally; formatter rules and refusal assertions remain intact.
 Additional guards cover project overrides, wrapped QML category names, changed-line scope, and missing child tools.
 No missing-engine skips.
 Real-engine controls pass locally. Fork adoption remains red; no clean-fork proof applies.

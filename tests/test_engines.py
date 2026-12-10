@@ -208,10 +208,14 @@ class EngineTests(unittest.TestCase):
         from subprocess import CompletedProcess
 
         completed = set()
-        for report in ('<other/>', '<results version="2"/>'):
+        header = '<results version="2"><cppcheck version="2.22.0"/><errors>'
+        footer = '</errors></results>'
+        reports = ('<other/>', '<results version="2"/>', header + '<other/>' + footer, header + '<error/>' + footer, header + '<error id="probe" severity="error" msg="probe"><location file="upstream.h" line="invalid"/></error>' + footer)
+        for report in reports:
             with patch('lintmax_cpp.engine.run', return_value=CompletedProcess([], 0, '', report)):
-                with self.assertRaises(Failure):
+                with self.assertRaises(Failure) as error:
                     cppcheck(self.scope, self.entries, self.tools, self.build, completed)
+                self.assertIn(report, str(error.exception))
             self.assertEqual(completed, set())
         self.assertEqual(cppcheck(self.scope, self.entries, self.tools, self.build, completed), [])
         self.assertEqual(completed, {0})
@@ -219,7 +223,7 @@ class EngineTests(unittest.TestCase):
     def test_tidy_rejects_empty_report_schemas(self) -> None:
         from lintmax_cpp.engine import tidy_unit
 
-        for payload in ('{}', '[]', ''):
+        for payload in ('{}', '[]', '', 'Diagnostics: [{}]'):
             def corrupt(job, tools, folder, line_filter):
                 entry, exported, result = tidy_unit(job, tools, folder, line_filter)
                 exported.write_text(payload)
@@ -234,10 +238,13 @@ class EngineTests(unittest.TestCase):
     def test_qmllint_rejects_empty_report_schemas(self) -> None:
         from subprocess import CompletedProcess
 
-        for report in ('{}', '{"files": []}', '{"files": [{}]}'):
+        reports = [{}, {'files': []}, {'files': [{}]}, {'files': [{'filename': str(self.root / 'Other.qml'), 'success': True, 'warnings': []}]}, {'files': [{'filename': str(self.qml), 'success': False, 'warnings': []}]}, {'files': [{'filename': str(self.qml), 'success': False, 'warnings': [{}]}]}]
+        for payload in reports:
+            report = json.dumps(payload)
             with patch('lintmax_cpp.engine.run', return_value=CompletedProcess([], 0, report, '')):
-                with self.assertRaises(Failure):
+                with self.assertRaises(Failure) as error:
                     qmllint(self.scope, self.tools, False, self.build)
+                self.assertIn(report, str(error.exception))
         self.assertEqual(qmllint(self.scope, self.tools, False, self.build), [])
 
     def test_qml_syntax_failure_outside_changed_lines(self) -> None:

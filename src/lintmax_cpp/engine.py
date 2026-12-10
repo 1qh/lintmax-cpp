@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import os
 import re
 import shlex
 import shutil
@@ -363,7 +364,11 @@ def qml_edits(scope: Scope, suggestion: dict[str, Any]) -> list[tuple[Path, int,
 
 def qml_imports(build: Path) -> list[str]:
     roots = set()
-    for path in build.rglob("qmldir"):
+    for folder, directories, names in os.walk(build):
+        directories[:] = [name for name in directories if name != "lintmax-variants"]
+        if "qmldir" not in names:
+            continue
+        path = Path(folder) / "qmldir"
         match = re.search(r"^module\s+([\w.]+)\s*$", path.read_text(), re.MULTILINE)
         if match:
             root = path.parent

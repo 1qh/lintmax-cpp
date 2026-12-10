@@ -8,7 +8,7 @@ from unittest.mock import patch
 from functools import cache
 from pathlib import Path
 
-from lintmax_cpp.engine import POLICY_FAMILIES, STYLE, TIDY_CONFIG, cppcheck, database, diagnostic_entry, format_file, newest_standard, qmllint, suppressions, tidy
+from lintmax_cpp.engine import POLICY_FAMILIES, STYLE, TIDY_CONFIG, cppcheck, database, diagnostic_entry, format_file, newest_standard, qml_imports, qmllint, suppressions, tidy
 from lintmax_cpp.gate import attempt, gate
 from lintmax_cpp.includes import includes
 from lintmax_cpp.process import Failure, require
@@ -152,6 +152,10 @@ class EngineTests(unittest.TestCase):
         module.mkdir(parents=True)
         directory = module / 'qmldir'
         directory.write_text('module Probe.Elements\nProbeItem 1.0 ProbeItem.qml\n')
+        variant = self.build / 'lintmax-variants/extra/imports/Other/Elements'
+        variant.mkdir(parents=True)
+        (variant / 'qmldir').write_text('module Other.Elements\n')
+        self.assertEqual(qml_imports(self.build), [str(self.build / 'imports')])
         (module / 'ProbeItem.qml').write_text('import QtQuick\nItem {}\n')
         self.qml.write_text('import QtQuick\nimport Probe.Elements 1.0\nProbeItem {}\n')
         check = lambda: qmllint(self.scope, self.tools, False, self.build)

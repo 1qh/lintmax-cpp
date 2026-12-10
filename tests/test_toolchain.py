@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import shutil
 import tempfile
 import unittest
@@ -10,10 +11,37 @@ from pathlib import Path
 from unittest.mock import patch
 
 from lintmax_cpp.process import Failure
-from lintmax_cpp.toolchain import TOOLS, fetch, latest, qt_latest, resolve_tools
+from lintmax_cpp.toolchain import TOOLS, binary_identity, ensure_latest, fetch, latest, qt_latest, resolve_tools
 
 
 class ToolchainTests(unittest.TestCase):
+    def test_actual_binary_version_must_match_latest_package(self) -> None:
+        tools = ensure_latest()
+        original = binary_identity
+        identity = original('clang-format', str(Path(tools['clang-format']).resolve()))
+        with tempfile.TemporaryDirectory(prefix='lintmax-version-') as folder:
+            report = Path(folder) / 'version.json'
+            saved = Path(folder) / 'version.saved'
+            report.write_text(json.dumps(identity))
+            shutil.copyfile(report, saved)
+            report.write_text(json.dumps(['0.0.0', identity[1]]))
+
+            def reported(name: str, executable: str) -> tuple[str, str]:
+                if name == 'clang-format':
+                    values = json.loads(report.read_text())
+                    return values[0], values[1]
+                return original(name, executable)
+
+            try:
+                with patch('lintmax_cpp.toolchain.binary_identity', side_effect=reported):
+                    with self.assertRaisesRegex(Failure, 'clang-format: require newest stable'):
+                        ensure_latest()
+            finally:
+                shutil.copyfile(saved, report)
+            with patch('lintmax_cpp.toolchain.binary_identity', side_effect=reported):
+                self.assertEqual(ensure_latest(), tools)
+        print('binary versions: stale executable despite current package red; copied identity restores latest-version proof', flush=True)
+
     def test_qt_release_directory_ignores_previews(self) -> None:
         pages = ['<a href="6.9/">old</a><a href="6.12/">current</a>', '<a href="6.12.0/">old</a><a href="6.12.1/">stable</a><a href="6.12.2-rc1/">preview</a>']
         with patch('lintmax_cpp.toolchain.fetch', side_effect=pages) as request:

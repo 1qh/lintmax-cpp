@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .dependencies import affected
-from .engine import Finding, cppcheck, database, diagnostic_entry, failure, format_file, newest_standard, qmllint, suppressions, tidy, upstream_style
+from .engine import TOOL_LANGUAGE_DOCS, Finding, applicable_contexts, cppcheck, database, diagnostic_entry, failure, format_file, newest_standard, qmllint, suppressions, tidy, upstream_style
 from .includes import includes
 from .process import Failure, WORK
 from .scope import CPP, QML, Scope, discover, source_state
@@ -28,9 +28,10 @@ def attempt(tool: str, action: Callable[[], list[Finding]]) -> list[Finding]:
 def analyze(scope: Scope, tools: dict[str, str], build: Path, fix: bool, coverage: dict[str, Any] | None = None) -> list[Finding]:
     artifact_root = Path(tempfile.mkdtemp(prefix='analysis-', dir=WORK))
     completed: dict[str, set[int]] = {name: set() for name in ('clang-tidy', 'cppcheck', 'IWYU')}
+    applicable: dict[str, set[int]] = {name: set() for name in completed}
     dependency_rows: list[dict[str, Any]] = []
     if coverage is not None:
-        coverage.update({name: {'artifacts': str(artifact_root), 'eligible': scope.files(STAGE_LANGUAGES[name], include_deletions=name == 'upstream-style'), 'judged': [], 'translation_units': []} for name in STAGES})
+        coverage.update({name: {'artifacts': str(artifact_root), 'context_indices': [], 'eligible': scope.files(STAGE_LANGUAGES[name], include_deletions=name == 'upstream-style'), 'judged': [], 'translation_units': [], 'unsupported': []} for name in STAGES})
     style_files: set[str] = set()
     findings = attempt("upstream-style", lambda: upstream_style(scope, tools, fix, style_files))
     if fix and scope.base:
@@ -52,22 +53,39 @@ def analyze(scope: Scope, tools: dict[str, str], build: Path, fix: bool, coverag
                 entries, covered = affected(scope, entries, tools, Path(folder))
                 dependency_rows = json.loads((Path(folder) / 'dependency-coverage.json').read_text())
                 (artifact_root / 'dependency-coverage.json').write_bytes((Path(folder) / 'dependency-coverage.json').read_bytes())
+                languages = [row['language'] for row in dependency_rows]
+                applicable['clang-tidy'] = set(range(len(entries)))
+                capability_failures: dict[str, Finding] = {}
+                for name, binary in (('cppcheck', 'cppcheck'), ('IWYU', 'include-what-you-use')):
+                    try:
+                        applicable[name] = applicable_contexts(name, tools[binary], languages)
+                    except (Failure, OSError, ValueError, KeyError) as error:
+                        capability_failures[name] = failure(name, error)
+                        findings.append(capability_failures[name])
                 if coverage is not None:
                     for name in ('clang-tidy', 'cppcheck', 'IWYU'):
-                        coverage[name]['translation_units'] = [entry['file'] for entry in entries]
-                        coverage[name]['dependencies'] = sorted(covered)
+                        indices = sorted(applicable[name])
+                        supported = {path for row in dependency_rows if row['context'] in applicable[name] for path in row['judged']}
+                        coverage[name]['context_indices'] = indices
+                        coverage[name]['translation_units'] = [entries[index]['file'] for index in indices]
+                        coverage[name]['dependencies'] = sorted(supported)
+                        if name in TOOL_LANGUAGE_DOCS and name not in capability_failures:
+                            unsupported = [path for path in coverage[name]['eligible'] if str(scope.root / path) not in supported]
+                            coverage[name]['unsupported'] = [{'documentation': TOOL_LANGUAGE_DOCS[name], 'file': path, 'languages': sorted({row['language'] for row in dependency_rows if str(scope.root / path) in row['judged']})} for path in unsupported]
+                            coverage[name]['eligible'] = [path for path in coverage[name]['eligible'] if path not in unsupported]
                 if fix:
-                    findings.extend(attempt("clang-tidy", lambda: tidy(scope, entries, tools, Path(folder), True)))
+                    findings.extend(attempt("clang-tidy", lambda: tidy(scope, entries, tools, Path(folder), True, languages=languages)))
                     if scope.base:
                         scope = discover(scope.root, scope.base, None)
-                    findings.extend(attempt("IWYU", lambda: includes(scope, entries, tools["include-what-you-use"], True, artifacts=artifact_root / 'IWYU')))
+                    if 'IWYU' not in capability_failures:
+                        findings.extend(attempt("IWYU", lambda: includes(scope, entries, tools["include-what-you-use"], True, artifacts=artifact_root / 'IWYU', applicable=applicable['IWYU'])))
                     if scope.base:
                         scope = discover(scope.root, scope.base, None)
                 else:
                     actions = {
-                        "clang-tidy": lambda: tidy(scope, entries, tools, Path(folder), False, completed['clang-tidy']),
-                        "cppcheck": lambda: cppcheck(scope, entries, tools, Path(folder), completed['cppcheck']),
-                        "IWYU": lambda: includes(scope, entries, tools["include-what-you-use"], False, completed['IWYU'], artifact_root / 'IWYU'),
+                        "clang-tidy": lambda: tidy(scope, entries, tools, Path(folder), False, completed['clang-tidy'], languages),
+                        "cppcheck": lambda: [capability_failures['cppcheck']] if 'cppcheck' in capability_failures else cppcheck(scope, entries, tools, Path(folder), completed['cppcheck'], applicable['cppcheck']),
+                        "IWYU": lambda: [capability_failures['IWYU']] if 'IWYU' in capability_failures else includes(scope, entries, tools["include-what-you-use"], False, completed['IWYU'], artifact_root / 'IWYU', applicable['IWYU']),
                     }
                     with ThreadPoolExecutor(max_workers=3) as workers:
                         tasks = {workers.submit(attempt, name, action): name for name, action in actions.items()}
@@ -106,6 +124,8 @@ def analyze(scope: Scope, tools: dict[str, str], build: Path, fix: bool, coverag
                         retained[index] = set(manifest['retained'])
                     row['retained_sources'] = {str(index): sorted(paths) for index, paths in retained.items()}
                 for dependency in dependency_rows:
+                    if dependency['context'] not in applicable[name]:
+                        continue
                     for path in dependency['judged']:
                         contexts[path].add(dependency['context'])
                 row['judged'] = [path for path in row['eligible'] if contexts[str(scope.root / path)] and contexts[str(scope.root / path)] <= completed[name] and (name != 'cppcheck' or all(str(scope.root / path) in retained[index] for index in contexts[str(scope.root / path)]))]
@@ -122,6 +142,7 @@ def analyze(scope: Scope, tools: dict[str, str], build: Path, fix: bool, coverag
             row['judged_count'] = len(row['judged'])
             row['eligible_count'] = len(row['eligible'])
             row['translation_unit_count'] = len(row['translation_units'])
+            row['unsupported_count'] = len(row['unsupported'])
     return list(dict.fromkeys(findings))
 
 

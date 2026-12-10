@@ -10,6 +10,17 @@ from .process import Failure, require
 from .scope import CPP, Scope
 
 
+def command_language(command: dict[str, Any]) -> str:
+    arguments = command['command-line']
+    if not isinstance(arguments, list) or any(not isinstance(argument, str) for argument in arguments):
+        raise Failure('invalid compiler language report')
+    languages = [arguments[index + 1] for index, argument in enumerate(arguments[:-1]) if argument == '-x']
+    known = {'c', 'c++', 'c-header', 'c++-header', 'objective-c', 'objective-c++', 'objective-c-header', 'objective-c++-header'}
+    if len(languages) != 1 or languages[0] not in known:
+        raise Failure(f'unproven compiler language: {languages}')
+    return languages[0]
+
+
 def affected(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str], folder: Path) -> tuple[list[dict[str, Any]], set[str]]:
     scans = []
     for entry in entries:
@@ -43,7 +54,7 @@ def affected(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str],
         if matched:
             selected.append(entry)
             covered.update(matched)
-            inventory.append({'context': len(selected) - 1, 'file': entry['file'], 'judged': sorted(matched)})
+            inventory.append({'context': len(selected) - 1, 'file': entry['file'], 'judged': sorted(matched), 'language': command_language(commands[0])})
     (folder / 'dependency-coverage.json').write_text(json.dumps(inventory, indent=2) + '\n')
     cache = canonical.cache_info()
     (folder / 'dependency-paths.json').write_text(json.dumps({'hits': cache.hits, 'requests': cache.hits + cache.misses, 'unique': cache.misses}, indent=2) + '\n')

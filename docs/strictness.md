@@ -1,7 +1,8 @@
 # Strictness
 
 Status: bounded policy. Fork adoption requires complete coverage and zero findings.
-Audit: LLVM 23.1.7, 2026-12-10.
+Family audit: LLVM 23.1.7, 2026-12-10.
+Objective-C++ exception audit: 2026-12-11.
 
 Enable every quality check. Exclude named codebase policy families through this gate alone.
 Project settings and source suppressions cannot change this selection.
@@ -52,6 +53,7 @@ Evidence artifacts: `.work/legacy/lintmax-cpp-libc-conflict.log`, `.work/legacy/
 | --- | --- | --- | --- |
 | clang-diagnostic-c++98-compat | `auto main() -> int { return 0; }` | Standard trailing returns require C++11; modernize demands them. | Keep modernize; diagnose newest accepted standard. |
 | clang-diagnostic-c++98-compat-pedantic | `using Count = long long;` | The current standard provides `long long`; C++98 lacks it. | Keep standard integer types; diagnose newest accepted standard. |
+| misc-no-recursion / Objective-C++ on LLVM 23.1.7 | [Exact-class dispatch](objc-dispatch.md); compiler and runtime exit 0 | Nonrecursive dynamic dispatch crashes the check in `handleSCC`. | Exclude only this check in Objective-C++ contexts on this version. C and C++ retain it. |
 
 Reproduce with LLVM 23.1.7:
 
@@ -70,6 +72,8 @@ error: 'long long' is incompatible with C++98 [-Werror,-Wc++98-compat-pedantic]
 
 Gate diagnostics use `-Wno-c++98-compat -Wno-c++98-compat-pedantic` after enabling every warning.
 No project option grants another exception. Review both exceptions with each LLVM update.
+The Objective-C++ exception is version-bound; every other LLVM version restores the check before re-audit.
+Language applicability follows [native support](native-support.md#language-applicability); unsupported files never count as judged.
 
 ## Formatter ownership
 

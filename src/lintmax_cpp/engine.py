@@ -23,13 +23,36 @@ from pygments.token import Comment
 from .process import Failure, require, run
 from .preprocess import canonical_path, cppcheck_source
 from .scope import CPP, QML, Scope, run_exists
-from .toolchain import qml_categories
+from .toolchain import qml_categories, tool_version
 
 STYLE = json.dumps({"BasedOnStyle": "LLVM", "ColumnLimit": 123, "IndentWidth": 4, "DisableFormat": False, "BreakBeforeBraces": "Linux", "PointerAlignment": "Left", "AllowShortFunctionsOnASingleLine": "Empty"})
 POLICY_FAMILIES = ("abseil", "altera", "android", "boost", "darwin", "fuchsia", "google", "linuxkernel", "llvm", "llvmlibc", "zircon")
 TIDY_CHECKS = ",".join(["*", *(f"-{family}-*" for family in POLICY_FAMILIES)])
 TIDY_CONFIG = json.dumps({"Checks": TIDY_CHECKS, "WarningsAsErrors": "*", "HeaderFilterRegex": ".*", "SystemHeaders": True, "InheritParentConfig": False})
+TIDY_LANGUAGE_EXCEPTIONS = {'23.1.7': {'objective-c++': frozenset({'misc-no-recursion'}), 'objective-c++-header': frozenset({'misc-no-recursion'})}}
+C_LANGUAGES = frozenset({'c', 'c++', 'c-header', 'c++-header'})
+TOOL_LANGUAGE_LIMITS = {'IWYU': {'0.27': C_LANGUAGES}, 'cppcheck': {'2.22.0': C_LANGUAGES}}
+TOOL_LANGUAGE_DOCS = {'IWYU': 'docs/native-support.md#language-applicability', 'cppcheck': 'docs/native-support.md#language-applicability'}
 QML_COMPILER_EXCEPTIONS = {"6.12.1": frozenset({"generate_SetUnwindHandler", "generate_UnwindDispatch", "generate_UnwindToLabel", "generate_GetException", "generate_SetException"})}
+
+
+def tidy_config(executable: str, language: str) -> str:
+    if language not in {'objective-c++', 'objective-c++-header'}:
+        return TIDY_CONFIG
+    excluded = TIDY_LANGUAGE_EXCEPTIONS.get(tool_version('clang-tidy', executable), {}).get(language, frozenset())
+    if not excluded:
+        return TIDY_CONFIG
+    config = json.loads(TIDY_CONFIG)
+    config['Checks'] += ''.join(f',-{name}' for name in sorted(excluded))
+    return json.dumps(config)
+
+
+def applicable_contexts(tool: str, executable: str, languages: list[str]) -> set[int]:
+    if all(language in C_LANGUAGES for language in languages):
+        return set(range(len(languages)))
+    binary = 'include-what-you-use' if tool == 'IWYU' else tool
+    allowed = TOOL_LANGUAGE_LIMITS[tool].get(tool_version(binary, executable))
+    return {index for index, language in enumerate(languages) if allowed is None or language in allowed}
 
 
 @dataclass(frozen=True)
@@ -291,7 +314,7 @@ def diagnostic_entry(entry: dict[str, Any], standard: str) -> dict[str, Any]:
     return {**entry, "file": str(Path(entry["file"]).resolve()), "arguments": args}
 
 
-def tidy_unit(job: tuple[int, dict[str, Any]], tools: dict[str, str], folder: Path, line_filter: list[dict[str, Any]]) -> tuple[dict[str, Any], Path, CompletedProcess[str] | Failure]:
+def tidy_unit(job: tuple[int, dict[str, Any]], tools: dict[str, str], folder: Path, line_filter: list[dict[str, Any]], language: str = 'c++') -> tuple[dict[str, Any], Path, CompletedProcess[str] | Failure]:
     index, entry = job
     unit = folder / f"tidy-unit-{index}"
     exported = unit / "fixes.yaml"
@@ -299,14 +322,17 @@ def tidy_unit(job: tuple[int, dict[str, Any]], tools: dict[str, str], folder: Pa
         unit.mkdir(exist_ok=True)
         (unit / "compile_commands.json").write_text(json.dumps([entry]))
         exported.unlink(missing_ok=True)
-        result = run([tools["clang-tidy"], entry["file"], f"-p={unit}", f"--config={TIDY_CONFIG}", "--warnings-as-errors=*", f"--line-filter={json.dumps(line_filter)}", f"--export-fixes={exported}", "--quiet"], Path(entry["directory"]))
+        config = tidy_config(tools['clang-tidy'], language)
+        result = run([tools["clang-tidy"], entry["file"], f"-p={unit}", f"--config={config}", "--warnings-as-errors=*", f"--line-filter={json.dumps(line_filter)}", f"--export-fixes={exported}", "--quiet"], Path(entry["directory"]))
         (unit / 'output.log').write_text(result.stdout + result.stderr)
         return entry, exported, result
     except (Failure, OSError) as error:
         return entry, exported, Failure(str(error))
 
 
-def tidy(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str], folder: Path, fix: bool, completed: set[int] | None = None) -> list[Finding]:
+def tidy(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str], folder: Path, fix: bool, completed: set[int] | None = None, languages: list[str] | None = None) -> list[Finding]:
+    if languages is not None and len(languages) != len(entries):
+        raise Failure('clang-tidy language inventory does not match compilation contexts')
     line_filter = []
     for name in scope.files(CPP):
         spans = scope.lines[name]
@@ -314,7 +340,7 @@ def tidy(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str], fol
     findings = []
     replacements: dict[str, list[tuple[int, int, bytes]]] = {}
     with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as workers:
-        results = workers.map(lambda job: tidy_unit(job, tools, folder, line_filter), enumerate(entries))
+        results = workers.map(lambda job: tidy_unit(job, tools, folder, line_filter, languages[job[0]] if languages is not None else 'c++'), enumerate(entries))
         for index, (entry, exported, result) in enumerate(results):
             if isinstance(result, Failure):
                 findings.append(failure("clang-tidy", f"{entry['file']}: {result}"))
@@ -469,7 +495,7 @@ def cppcheck_batch(scope: Scope, entries: list[dict[str, Any]], tools: dict[str,
     return list(dict.fromkeys(findings))
 
 
-def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str], folder: Path, completed: set[int] | None = None) -> list[Finding]:
+def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str], folder: Path, completed: set[int] | None = None, applicable: set[int] | None = None) -> list[Finding]:
     judged_contexts: set[int] = set()
     paths = lru_cache(maxsize=None)(canonical_path)
     path_lock = Lock()
@@ -484,7 +510,7 @@ def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str],
         for index, entry in enumerate(entries):
             directory = folder / f'cppcheck-unit-{index}'
             directory.mkdir(exist_ok=True)
-            (directory / 'coverage.json').write_text(json.dumps({'file': entry['file'], 'completed': index in judged_contexts}, indent=2) + '\n')
+            (directory / 'coverage.json').write_text(json.dumps({'applicable': applicable is None or index in applicable, 'file': entry['file'], 'completed': index in judged_contexts}, indent=2) + '\n')
         if completed is not None:
             completed.update(judged_contexts)
         return list(dict.fromkeys(findings))
@@ -500,7 +526,7 @@ def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str],
     prepared = []
     original_indices = []
     with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as workers:
-        for index, result in workers.map(prepare, enumerate(entries)):
+        for index, result in workers.map(prepare, ((index, entry) for index, entry in enumerate(entries) if applicable is None or index in applicable)):
             if isinstance(result, Failure):
                 findings.append(failure('cppcheck', result))
             else:

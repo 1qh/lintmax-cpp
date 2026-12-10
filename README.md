@@ -62,6 +62,9 @@ Formatter coverage also lists `yielded` files and their `layout_owner`; yielded 
 Deletion-only changes remain touched files; own diagnostics require surviving changed lines.
 Upstream style still judges every touched file.
 Incomplete analysis never reports complete coverage.
+Compiler languages define tool applicability; each unsupported file names its language and gate-owned documentation.
+`context_indices` joins submitted translation units to the dependency inventory; unsupported files never count as judged.
+Version-bound C/C++ limits for Cppcheck and IWYU expire on update; unknown versions attempt the full scope.
 Incomplete tool counts are `null`; analysis failures remain explicit findings.
 Machine reports require their documented containers and diagnostic fields; malformed schemas cannot mean zero findings.
 QML syntax errors block analysis even outside changed lines.
@@ -73,7 +76,7 @@ QML syntax errors block analysis even outside changed lines.
 | Upstream style | Run upstream-base `checkcodestyle.cmake` over all touched C++ files in one isolated scan; reject every diff. |
 | Source policy | Reject scoped source suppressions; project rule settings have no authority. |
 | clang-format | Explicit gate style; changed-line mode; no project style inheritance; upstream-owned layout yields. |
-| clang-tidy | Wildcard quality checks, gate-owned codebase policy exclusions, `WarningsAsErrors: '*'`, all headers, system headers; changed-line filter. |
+| clang-tidy | Wildcard quality checks, gate-owned codebase policy exclusions and version-bound Objective-C++ exception, `WarningsAsErrors: '*'`, all headers, system headers; changed-line filter. |
 | Compiler diagnostics | `-Weverything -Werror`; remove project warning suppressions; newest standard accepted by fork compiler; documented C++98 compatibility exceptions. |
 | cppcheck | `--enable=all --inconclusive --check-level=exhaustive --force`; compiler preprocessing, shipped library models, whole-program analysis; XML findings filtered to changed locations. |
 | IWYU | All suggestions; changed include removals; additions compared against upstream baseline. |
@@ -124,7 +127,7 @@ Analysis errors outside changed lines still fail when they prevent analysis of o
 cppcheck's location-free `checkersReport` information record describes coverage; diagnostic records remain findings.
 `noValidConfiguration` prevents coverage credit even when Cppcheck exits zero.
 Internal AST failures and critical checker reports also prevent coverage credit.
-Native Objective-C++ crashes fail analysis; [reproducers](docs/native-support.md) grant no rule exceptions.
+Applicable native failures fail analysis; [native support](docs/native-support.md) documents language limits and the bounded dispatch exception.
 
 ## Adoption research
 

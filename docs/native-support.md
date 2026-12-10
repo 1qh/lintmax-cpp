@@ -1,6 +1,6 @@
 # Native support
 
-Status: native crashes fail the gate. No exception covers these inputs.
+Status: applicable native failures fail the gate. One version-bound clang-tidy exception covers proven nonrecursive Objective-C++ dispatch.
 Tool versions: LLVM 23.1.7; IWYU 0.27.
 
 ## Objective-C recursion
@@ -16,7 +16,38 @@ __attribute__((objc_root_class))
 ```
 
 Clang accepts this input. `clang-tidy --checks=-*,misc-no-recursion` crashes with signal 11.
-Recursion remains checked; a crash cannot count as a completed analysis.
+C and C++ recursion remain checked. Objective-C++ on LLVM 23.1.7 uses the [documented exception](objc-dispatch.md).
+A crash from any enabled check cannot count as a completed analysis.
+
+## Language applicability
+
+Compiler jobs supply their language through LLVM's dependency report; filenames never substitute for that evidence.
+Cppcheck 2.22.0 and IWYU 0.27 judge C/C++ contexts, including their headers.
+Their Objective-C and Objective-C++ contexts are inapplicable; reports name every affected file, language, and this documentation pointer.
+Headers with C/C++ contexts still receive every applicable C/C++ analysis.
+Language limits expire with the tool version; an update attempts the full scope before a fresh audit.
+
+[Cppcheck's manual](https://cppcheck.sourceforge.io/manual.html#introduction), introduction line 2, defines its scope as C/C++ code.
+The real C++ control completes analysis; the valid Objective-C++ app-menu hook instead reports `syntaxError` and critical checker errors.
+Evidence: `.work/cppcheck-applicability-run5/positive/result.json` and `.work/cppcheck-applicability-run5/objective-cpp/result.json`.
+
+[Swift's IWYU guide](https://github.com/swiftlang/swift/blob/main/docs/HowToGuides/RunningIncludeWhatYouUse.md#L179), line 179, states:
+“We filter out Objective-C files because IWYU does not support Objective-C.”
+[IWYU's Objective-C support request](https://github.com/include-what-you-use/include-what-you-use/pull/853) remains open.
+The pinned IWYU source assertion below confirms the unsupported cast kind.
+
+MuseScoreLite at `8e100e2067ad9329c500a9f8b33e0067bd956c2b` has 149 active C++ family files across 904 contexts.
+Clang applies to all 149. Cppcheck and IWYU apply to 146 files through 900 C++ contexts.
+Four Objective-C++ contexts account for these three inapplicable changed files:
+
+| File | Inapplicable tools | Documentation |
+| --- | --- | --- |
+| src/app/internal/platform/macos/macosbackground.mm | Cppcheck 2.22.0; IWYU 0.27 | Manual introduction line 2; Swift guide line 179 |
+| src/appshell/internal/platform/macos/macosappmenumodelhook.mm | Cppcheck 2.22.0; IWYU 0.27 | Same language limits |
+| src/framework/ui/view/platform/macos/macosmainwindowbridge.mm | Cppcheck 2.22.0; IWYU 0.27 | Same language limits |
+
+These are input applicability counts; completed analysis and finding counts require a finished gate.
+Evidence: `.work/language-inputs-run5/audit.json` and its compiler-language inventory.
 
 ## Objective-C bridge casts
 
@@ -44,7 +75,7 @@ include-what-you-use -std=c++2c -isysroot "$sdk" -mmacosx-version-min=14.0 bridg
 ```
 
 Evidence: `.work/objc-crash-control/results.json`, compiler output, and native crash logs in the same directory.
-Tool updates require these inputs to finish before fork coverage can include their contexts.
+Tool updates restore full applicability before a fresh audit; excluded contexts never contribute judged coverage.
 
 ## Cppcheck importers
 
@@ -76,7 +107,7 @@ Native builtin refusal, compiler resolution, a null dereference, and copy restor
 Removing a changed header from the retained manifest makes coverage incomplete.
 Each submitted context also requires execution evidence; well-formed empty XML cannot grant coverage by itself.
 Attributed parser failures affect their own contexts; unattributed failures trigger isolated probes.
-Every native failure still fails the gate. Complete fork coverage remains required.
+Every applicable native failure still fails the gate. Complete applicable coverage remains required.
 
 Eight coverage guards have negative mutation controls; each detected defect passes after copy restoration.
 Evidence: `.work/mutations-run5/audit.json` and each control's red and restored logs.

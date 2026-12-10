@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .engine import QML_COMPILER_EXCEPTIONS, STYLE, TIDY_CONFIG
+from .engine import QML_COMPILER_EXCEPTIONS, STYLE, TIDY_CONFIG, TIDY_LANGUAGE_EXCEPTIONS, TOOL_LANGUAGE_LIMITS
 from .gate import gate
 from .process import Failure, WORK, require
 from .toolchain import ensure_latest, qml_categories
@@ -43,6 +43,8 @@ def main(argv: list[str] | None = None) -> int:
             print("clang-format: " + STYLE)
             print("cppcheck: --enable=all --inconclusive --check-level=exhaustive --force")
             print("IWYU: all include and declaration suggestions")
+            print('native language limits: ' + json.dumps({name: {version: sorted(languages) for version, languages in versions.items()} for name, versions in TOOL_LANGUAGE_LIMITS.items()}, sort_keys=True))
+            print('clang-tidy language exceptions: ' + json.dumps({version: {language: sorted(checks) for language, checks in languages.items()} for version, languages in TIDY_LANGUAGE_EXCEPTIONS.items()}, sort_keys=True))
             print("qmllint: " + ", ".join(f"{name}=error" for name in qml_categories(tools["qmllint"], root)))
             print("compiler: -Weverything -Werror; C++98 compatibility exceptions: docs/strictness.md")
             print("qmllint compiler exceptions: " + json.dumps({version: sorted(names) for version, names in QML_COMPILER_EXCEPTIONS.items()}, sort_keys=True))
@@ -51,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
         coverage: dict[str, Any] = {}
         findings, counts = gate(root, args.base, args.head, (args.build or root / "build.release").resolve(), tools, args.command == "fix", coverage)
         if args.report:
-            args.report.write_text(json.dumps({"coverage": coverage, "counts": counts, "findings": [finding.__dict__ for finding in findings], "policy": {"clang_tidy": json.loads(TIDY_CONFIG), "layout_owner": "upstream-style on its judged files; clang-format and qmlformat elsewhere", "qml_compiler_exceptions": {version: sorted(names) for version, names in QML_COMPILER_EXCEPTIONS.items()}}, "version": __version__}, indent=2) + "\n")
+            args.report.write_text(json.dumps({"coverage": coverage, "counts": counts, "findings": [finding.__dict__ for finding in findings], "policy": {"clang_tidy": json.loads(TIDY_CONFIG), 'clang_tidy_language_exceptions': {version: {language: sorted(checks) for language, checks in languages.items()} for version, languages in TIDY_LANGUAGE_EXCEPTIONS.items()}, "layout_owner": "upstream-style on its judged files; clang-format and qmlformat elsewhere", 'native_language_limits': {name: {version: sorted(languages) for version, languages in versions.items()} for name, versions in TOOL_LANGUAGE_LIMITS.items()}, "qml_compiler_exceptions": {version: sorted(names) for version, names in QML_COMPILER_EXCEPTIONS.items()}}, "version": __version__}, indent=2) + "\n")
         if findings:
             for finding in findings:
                 print(finding.text(), file=sys.stderr)

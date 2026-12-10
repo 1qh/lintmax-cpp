@@ -12,14 +12,14 @@ from unittest.mock import patch
 from functools import cache
 from pathlib import Path
 
-from lintmax_cpp.engine import POLICY_FAMILIES, STYLE, TIDY_CONFIG, cppcheck, database, diagnostic_entry, format_file, newest_standard, qml_compiler_exception, qml_imports, qmllint, suppressions, tidy
+from lintmax_cpp.engine import POLICY_FAMILIES, STYLE, TIDY_CONFIG, TOOL_LANGUAGE_LIMITS, applicable_contexts, cppcheck, database, diagnostic_entry, format_file, newest_standard, qml_compiler_exception, qml_imports, qmllint, suppressions, tidy, tidy_config
 from lintmax_cpp.dependencies import affected
 from lintmax_cpp.cli import main
 from lintmax_cpp.gate import attempt, gate
 from lintmax_cpp.includes import includes
 from lintmax_cpp.process import Failure, require
 from lintmax_cpp.scope import Scope, discover
-from lintmax_cpp.toolchain import ensure_latest, qml_categories
+from lintmax_cpp.toolchain import ensure_latest, qml_categories, tool_version
 
 
 @cache
@@ -331,8 +331,8 @@ class EngineTests(unittest.TestCase):
         require(['git', 'init', '--quiet'], self.root)
         require(['git', 'add', '--', '.gitignore', 'main.cpp', 'probe.h', 'Probe.qml', 'CMakeLists.txt'], self.root)
 
-        def omit(root, entry, folder, canonical):
-            result = cppcheck_source(root, entry, folder, canonical)
+        def omit(root, entry, folder, *arguments, **keywords):
+            result = cppcheck_source(root, entry, folder, *arguments, **keywords)
             path = folder / 'sources.json'
             manifest = json.loads(path.read_text())
             manifest['retained'].remove(str(header))
@@ -409,8 +409,8 @@ class EngineTests(unittest.TestCase):
         from lintmax_cpp.engine import tidy_unit
 
         for payload in ('{}', '[]', '', 'Diagnostics: [{}]'):
-            def corrupt(job, tools, folder, line_filter):
-                entry, exported, result = tidy_unit(job, tools, folder, line_filter)
+            def corrupt(*arguments, **keywords):
+                entry, exported, result = tidy_unit(*arguments, **keywords)
                 exported.write_text(payload)
                 return entry, exported, result
             completed = set()
@@ -574,6 +574,68 @@ class EngineTests(unittest.TestCase):
         self.assertGreater(cache['requests'], cache['unique'])
         self.assertEqual((self.build / 'cppcheck-source-0/unit.cpp').read_bytes(), (self.build / 'cppcheck-source-1/unit.cpp').read_bytes())
         print('Cppcheck paths: shared headers resolve once per analysis; retained bodies stay identical; both contexts complete', flush=True)
+
+    def test_native_language_applicability_and_dispatch_exception(self) -> None:
+        evidence = (Path(__file__).parents[1] / 'docs/objc-dispatch.md').read_text()
+        source = evidence.split('```objc\n', 1)[1].split('\n```', 1)[0] + '\n'
+        objc = self.root / 'dispatch.mm'
+        objc.write_text(source)
+        self.source.write_text('auto recursive(int value) -> int { return value ? recursive(value - 1) : 0; }\nauto main() -> int { return recursive(1); }\n')
+        project = self.root / 'CMakeLists.txt'
+        project.write_text(project.read_text() + f'set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)\nset(CMAKE_OBJCXX_COMPILER "{self.tools["clang++"]}")\nenable_language(OBJCXX)\nadd_library(dispatch OBJECT dispatch.mm)\n')
+        require([self.tools['cmake'], '-S', str(self.root), '-B', str(self.build)], self.root)
+        (self.root / '.gitignore').write_text('build/\n')
+        require(['git', 'init', '--quiet'], self.root)
+        require(['git', 'add', '--', '.gitignore', 'CMakeLists.txt', 'main.cpp', 'dispatch.mm', 'Probe.qml'], self.root)
+        coverage = {}
+        findings, counts = gate(self.root, None, None, self.build, self.tools, False, coverage)
+        self.assertEqual(coverage['clang-tidy']['judged_count'], 2, str(findings))
+        self.assertFalse(coverage['clang-tidy']['failures'], str(findings))
+        self.assertTrue(any(finding.rule == 'misc-no-recursion' and finding.path == 'main.cpp' for finding in findings), str(findings))
+        for name, binary in (('cppcheck', 'cppcheck'), ('IWYU', 'include-what-you-use')):
+            row = coverage[name]
+            expected = 1 if tool_version(binary, self.tools[binary]) in TOOL_LANGUAGE_LIMITS[name] else 0
+            self.assertEqual(row['unsupported_count'], expected, str(findings))
+            self.assertEqual(row['eligible_count'], 2 - expected)
+            self.assertEqual(row['judged_count'], row['eligible_count'], str(findings))
+            self.assertFalse(row['failures'], str(findings))
+            self.assertIsNotNone(counts[name], str(findings))
+            self.assertEqual(len(row['translation_units']), len(row['context_indices']))
+            if expected:
+                self.assertEqual([item['file'] for item in row['unsupported']], ['dispatch.mm'])
+                self.assertEqual(row['unsupported'][0]['languages'], ['objective-c++'])
+        print('native applicability: real CMake C++ and Objective-C++ contexts; C++ recursion stays red; dispatch analysis completes; supported tools cover every applicable file', flush=True)
+
+    def test_language_exceptions_expire_with_versions(self) -> None:
+        with patch('lintmax_cpp.engine.tool_version', return_value='999.0.0'):
+            self.assertEqual(tidy_config(self.tools['clang-tidy'], 'objective-c++'), TIDY_CONFIG)
+            for name, binary in (('cppcheck', 'cppcheck'), ('IWYU', 'include-what-you-use')):
+                self.assertEqual(applicable_contexts(name, self.tools[binary], ['c++', 'objective-c++']), {0, 1})
+        self.assertEqual(tidy_config(self.tools['clang-tidy'], 'c++'), TIDY_CONFIG)
+
+    def test_dependency_language_cannot_be_inferred(self) -> None:
+        selected, covered = affected(self.scope, self.entries, self.tools, self.build)
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(covered, {str(self.source)})
+        report = self.build / 'dependency-report.json'
+        saved = self.root / 'language-report.saved'
+        shutil.copyfile(report, saved)
+        data = json.loads(report.read_text())
+        arguments = data['translation-units'][0]['commands'][0]['command-line']
+        index = arguments.index('-x')
+        del arguments[index:index + 2]
+        report.write_text(json.dumps(data))
+        try:
+            with patch('lintmax_cpp.dependencies.require', return_value=report.read_text()):
+                with self.assertRaisesRegex(Failure, 'unproven compiler language'):
+                    affected(self.scope, self.entries, self.tools, self.build)
+        finally:
+            shutil.copyfile(saved, report)
+        with patch('lintmax_cpp.dependencies.require', return_value=report.read_text()):
+            selected, covered = affected(self.scope, self.entries, self.tools, self.build)
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(covered, {str(self.source)})
+        print('compiler language: missing backend evidence red; copy restoration returns complete coverage', flush=True)
 
     def test_cppcheck(self) -> None:
         self.control('cppcheck', self.source, 'int main() { int *pointer = nullptr; return *pointer; }\n', lambda: cppcheck(self.scope, self.entries, self.tools, self.build))

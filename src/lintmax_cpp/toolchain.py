@@ -7,6 +7,7 @@ import shutil
 import time
 import urllib.error
 import urllib.request
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -14,6 +15,27 @@ from .process import Failure, WORK, require
 
 FORMULAE = ("llvm", "cppcheck", "include-what-you-use", "qtdeclarative", "uncrustify")
 TOOLS = ("clang-tidy", "clang-format", "clangd", "clang", "clang++", "clang-scan-deps", "clang-apply-replacements", "cppcheck", "include-what-you-use", "qmllint", "qmlformat", 'uncrustify', "cmake")
+VERSION_PATTERNS = {
+    'clang-format': r'clang-format\s+version\s+(\d+(?:\.\d+)+)',
+    'clang-tidy': r'LLVM\s+version\s+(\d+(?:\.\d+)+)',
+    'clangd': r'clangd\s+version\s+(\d+(?:\.\d+)+)',
+    'cppcheck': r'Cppcheck\s+(\d+(?:\.\d+)+)',
+    'include-what-you-use': r'include-what-you-use\s+(\d+(?:\.\d+)+)',
+    'uncrustify': r'Uncrustify[- ]+(\d+(?:\.\d+)+)',
+}
+
+
+@lru_cache(maxsize=None)
+def binary_identity(name: str, executable: str) -> tuple[str, str]:
+    output = require([executable, '--version'], WORK)
+    match = re.search(VERSION_PATTERNS[name], output, re.IGNORECASE)
+    if not match:
+        raise Failure(f'{name}: invalid version report: {output}')
+    return match[1], output
+
+
+def tool_version(name: str, executable: str) -> str:
+    return binary_identity(name, str(Path(executable).resolve()))[0]
 
 
 def fetch(url: str, *, as_text: bool = False) -> object:
@@ -97,11 +119,15 @@ def ensure_latest() -> dict[str, str]:
         if want not in installed or formula["versions"]["stable"] != want:
             raise Failure(f"{name}: require newest stable {want}; installed {installed}; registry {formula['versions']['stable']}")
     resolved = resolve_tools(bins)
-    for tool in ("clang-tidy", "clang-format", "clangd", "include-what-you-use"):
-        version = require([resolved[tool], "--version"], cache)
-        match = re.search(r"(?:LLVM|clang|version)\s+(?:version\s+)?(\d+)\.", version, re.IGNORECASE)
-        if not match or match[1] != expected["llvm"].split(".")[0]:
-            raise Failure(f"{tool}: LLVM major mismatch: {version.strip()}; require {expected['llvm']}")
+    identities = {}
+    for tool, formula in (('clang-tidy', 'llvm'), ('clang-format', 'llvm'), ('clangd', 'llvm'), ('cppcheck', 'cppcheck'), ('include-what-you-use', 'include-what-you-use'), ('uncrustify', 'uncrustify')):
+        identities[tool] = binary_identity(tool, str(Path(resolved[tool]).resolve()))
+        if identities[tool][0] != expected[formula]:
+            raise Failure(f'{tool}: require newest stable {expected[formula]}; executable reports {identities[tool][0]}')
+    version = identities['include-what-you-use'][1]
+    match = re.search(r'\b(?:LLVM|clang)\s+(?:version\s+)?(\d+)\.', version, re.IGNORECASE)
+    if not match or match[1] != expected['llvm'].split('.')[0]:
+        raise Failure(f'include-what-you-use: LLVM major mismatch: {version.strip()}; require {expected["llvm"]}')
     for tool in ("qmllint", "qmlformat"):
         version = require([resolved[tool], "--version"], cache).strip()
         if version.split()[-1] != expected["qtdeclarative"]:

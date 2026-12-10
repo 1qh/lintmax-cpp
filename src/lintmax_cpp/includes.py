@@ -74,7 +74,7 @@ def context_reports(scope: Scope, entry: dict[str, Any], executable: str, header
         return error
 
 
-def includes(scope: Scope, entries: list[dict[str, Any]], executable: str, fix: bool, completed: set[int] | None = None, artifacts: Path | None = None) -> list[Finding]:
+def includes(scope: Scope, entries: list[dict[str, Any]], executable: str, fix: bool, completed: set[int] | None = None, artifacts: Path | None = None, applicable: set[int] | None = None) -> list[Finding]:
     findings = []
     headers = scope.files({".h", ".hh", ".hpp", ".hxx"})
     with tempfile.TemporaryDirectory(prefix="lintmax-iwyu-") as temporary:
@@ -84,18 +84,20 @@ def includes(scope: Scope, entries: list[dict[str, Any]], executable: str, fix: 
             require(["git", "checkout", "--quiet", "--detach", scope.base], baseline)
         edits: dict[str, set[tuple[str, int, str]]] = {}
 
-        def record(job: tuple[int, dict[str, Any]]) -> tuple[dict[str, list[tuple[str, int, str]]], dict[str, list[tuple[str, int, str]]]] | Exception:
+        def record(job: tuple[int, dict[str, Any]]) -> tuple[dict[str, list[tuple[str, int, str]]], dict[str, list[tuple[str, int, str]]]] | Exception | None:
             index, entry = job
-            result = context_reports(scope, entry, executable, headers, baseline)
+            result = context_reports(scope, entry, executable, headers, baseline) if applicable is None or index in applicable else None
             if artifacts is not None:
                 artifacts.mkdir(parents=True, exist_ok=True)
-                payload = {'file': entry['file'], 'completed': not isinstance(result, Exception), 'error': str(result) if isinstance(result, Exception) else None, 'reports': result if not isinstance(result, Exception) else None}
+                payload = {'applicable': result is not None, 'file': entry['file'], 'completed': result is not None and not isinstance(result, Exception), 'error': str(result) if isinstance(result, Exception) else None, 'reports': result if not isinstance(result, Exception) else None}
                 (artifacts / f'context-{index}.json').write_text(json.dumps(payload, indent=2) + '\n')
             return result
 
         with ThreadPoolExecutor(max_workers=8) as workers:
             results = list(workers.map(record, enumerate(entries)))
         for index, (entry, result) in enumerate(zip(entries, results)):
+            if result is None:
+                continue
             if isinstance(result, Exception):
                 findings.append(Finding('IWYU', entry['file'], 0, 'failure', str(result)))
                 continue

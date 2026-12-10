@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ def affected(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str],
     commands = folder / 'dependency-commands.json'
     commands.write_text(json.dumps(scans))
     output = require([tools['clang-scan-deps'], f'-compilation-database={commands}', '-format=experimental-full', '-j', str(min(8, os.cpu_count() or 1))], scope.root, timeout=1200)
+    (folder / 'dependency-report.json').write_text(output)
     report = json.loads(output)
     units = report['translation-units']
     if len(units) != len(entries):
@@ -26,11 +28,16 @@ def affected(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str],
     selected = []
     covered: set[str] = set()
     inventory = []
+
+    @lru_cache(maxsize=None)
+    def canonical(directory: str, path: str) -> str:
+        return str((Path(directory) / path).resolve())
+
     for entry, unit in zip(entries, units, strict=True):
         commands = unit['commands']
         if len(commands) != 1 or commands[0]['input-file'] != entry['file']:
             raise Failure(f'dependency report does not match compilation context: {entry["file"]}')
-        dependencies = {str((Path(entry['directory']) / path).resolve()) for path in commands[0]['file-deps']}
+        dependencies = {canonical(entry['directory'], path) for path in commands[0]['file-deps']}
         dependencies.add(entry['file'])
         matched = dependencies & changed
         if matched:
@@ -38,6 +45,8 @@ def affected(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str],
             covered.update(matched)
             inventory.append({'context': len(selected) - 1, 'file': entry['file'], 'judged': sorted(matched)})
     (folder / 'dependency-coverage.json').write_text(json.dumps(inventory, indent=2) + '\n')
+    cache = canonical.cache_info()
+    (folder / 'dependency-paths.json').write_text(json.dumps({'hits': cache.hits, 'requests': cache.hits + cache.misses, 'unique': cache.misses}, indent=2) + '\n')
     missing = headers - covered
     if missing:
         raise Failure('changed headers absent from every CMake compile context: ' + ', '.join(sorted(missing)))

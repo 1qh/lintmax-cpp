@@ -548,6 +548,21 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(covered, {str(header)})
         print('header coverage: unreachable header red -> copy restore green; unrelated context omitted', flush=True)
 
+    def test_dependency_paths_resolve_once_per_scan(self) -> None:
+        header = self.root / 'probe.h'
+        header.write_text('#pragma once\ninline constexpr int result = 0;\n')
+        self.source.write_text('#include "probe.h"\nauto main() -> int { return result; }\n')
+        scope = Scope(self.root, {'probe.h': None}, None)
+        entries = [diagnostic_entry(entry, self.standard) for entry in database(scope, self.build)]
+        selected, covered = affected(scope, entries * 2, self.tools, self.build)
+        self.assertEqual(len(selected), 2)
+        self.assertEqual(covered, {str(header)})
+        cache = json.loads((self.build / 'dependency-paths.json').read_text())
+        self.assertGreater(cache['hits'], 0)
+        self.assertEqual(cache['requests'], cache['unique'] * 2)
+        self.assertEqual(len(json.loads((self.build / 'dependency-report.json').read_text())['translation-units']), 2)
+        print('dependency paths: repeated real contexts retain complete coverage; each input resolves once', flush=True)
+
     def test_cppcheck(self) -> None:
         self.control('cppcheck', self.source, 'int main() { int *pointer = nullptr; return *pointer; }\n', lambda: cppcheck(self.scope, self.entries, self.tools, self.build))
 

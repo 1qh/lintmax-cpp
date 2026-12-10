@@ -97,6 +97,7 @@ Every submitted context must appear in Cppcheck's execution output before receiv
 Models load from the managed installation inside a private analysis directory; project `qt.cfg` and `std.cfg` files have no authority.
 
 LLVM's dependency scanner reads every CMake compilation context with the diagnostic language standard.
+Each scan resolves repeated dependency paths once and retains its raw report plus cache metrics.
 Every context reaching changed headers or containing changed source enters all three C++ analyzers.
 Missing changed sources and headers unreachable from every compilation context fail.
 Every selected compilation context must finish before its files count as judged.

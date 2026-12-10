@@ -169,6 +169,38 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(tidy(self.scope, [entry], self.tools, self.build, False), [])
         print('PCH: missing binary red -> textual header green', flush=True)
 
+    def test_cppcheck_receives_cmake_forced_include(self) -> None:
+        header = self.root / 'forced.h'
+        header.write_text('#define FORCED_VALUE 0\n')
+        self.source.write_text('#if !defined(FORCED_VALUE)\n#error missing CMake forced include\n#endif\nauto main() -> int { return FORCED_VALUE; }\n')
+        project = self.root / 'CMakeLists.txt'
+        project.write_text(project.read_text() + 'target_precompile_headers(probe PRIVATE forced.h)\n')
+        require([self.tools['cmake'], '-S', str(self.root), '-B', str(self.build)], self.root)
+        entries = [diagnostic_entry(entry, self.standard) for entry in database(self.scope, self.build) if entry['file'] == str(self.source)]
+        self.assertEqual(cppcheck(self.scope, entries, self.tools, self.build), [])
+        saved = self.root / 'forced.saved'
+        shutil.copyfile(header, saved)
+        header.write_text('#error invalid forced header\n')
+        try:
+            self.assertTrue(cppcheck(self.scope, entries, self.tools, self.build))
+        finally:
+            shutil.copyfile(saved, header)
+        self.assertEqual(cppcheck(self.scope, entries, self.tools, self.build), [])
+        print('Cppcheck PCH: required header green; header error red -> copy restore green', flush=True)
+
+    def test_cppcheck_no_configuration_is_not_coverage(self) -> None:
+        from subprocess import CompletedProcess
+
+        report = '<results><errors><error id="noValidConfiguration" severity="information" msg="No working configuration"><location file="upstream.h" line="1"/></error></errors></results>'
+        completed = set()
+        with patch('lintmax_cpp.engine.run', return_value=CompletedProcess([], 0, '', report)):
+            findings = cppcheck(self.scope, self.entries, self.tools, self.build, completed)
+        self.assertEqual(completed, set())
+        self.assertTrue(any(finding.rule == 'failure' for finding in findings))
+        self.assertEqual(cppcheck(self.scope, self.entries, self.tools, self.build, completed), [])
+        self.assertEqual(completed, {0})
+        print('Cppcheck coverage: no valid configuration red; restored real engine green', flush=True)
+
     def test_real_cmake_variants_fill_coverage(self) -> None:
         extra = self.root / 'extra.cpp'
         extra.write_text('auto extra() -> int { return 1; }\n')
@@ -256,6 +288,29 @@ class EngineTests(unittest.TestCase):
 
     def test_iwyu(self) -> None:
         self.control('IWYU', self.source, '#include <vector>\nint main() { return 0; }\n', lambda: includes(self.scope, self.entries, self.tools['include-what-you-use'], False))
+
+    def test_iwyu_failure_does_not_hide_other_contexts(self) -> None:
+        second = self.root / 'second.cpp'
+        second.write_text('#include <vector>\nauto other() -> int { return 0; }\n')
+        project = self.root / 'CMakeLists.txt'
+        project.write_text(project.read_text() + 'add_library(second OBJECT second.cpp)\n')
+        require([self.tools['cmake'], '-S', str(self.root), '-B', str(self.build)], self.root)
+        scope = Scope(self.root, {'main.cpp': None, 'second.cpp': None}, None)
+        entries = [diagnostic_entry(entry, self.standard) for entry in database(scope, self.build)]
+        saved = self.root / 'iwyu-context.saved'
+        shutil.copyfile(self.source, saved)
+        self.source.write_text('#error blocked first context\n')
+        try:
+            completed = set()
+            findings = includes(scope, entries, self.tools['include-what-you-use'], False, completed)
+            self.assertTrue(any(finding.rule == 'failure' for finding in findings))
+            self.assertTrue(any(finding.path == 'second.cpp' and finding.rule == 'remove' for finding in findings))
+            self.assertEqual(completed, {1})
+        finally:
+            shutil.copyfile(saved, self.source)
+        findings = includes(scope, entries, self.tools['include-what-you-use'], False)
+        self.assertFalse(any(finding.rule == 'failure' for finding in findings))
+        print('IWYU contexts: first parse failure red; later include defect found; copy restore clears failure', flush=True)
 
     def test_iwyu_checks_changed_headers(self) -> None:
         header = self.root / 'probe.h'

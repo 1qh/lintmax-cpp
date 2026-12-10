@@ -379,9 +379,27 @@ def replacement_in_scope(scope: Scope, replacement: dict[str, Any]) -> bool:
     return all(scope.contains(path, number) for number in range(line_at(path, start), line_at(path, max(start, end - 1)) + 1))
 
 
+def cppcheck_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    original = entry['arguments']
+    arguments = []
+    index = 0
+    while index < len(original):
+        if original[index:index + 2] == ['-Xclang', '-include']:
+            index += 2
+            if original[index:index + 1] == ['-Xclang']:
+                index += 1
+            if index >= len(original):
+                raise Failure(f'missing textual PCH argument: {entry["file"]}')
+            arguments.extend(['-include', original[index]])
+        else:
+            arguments.append(original[index])
+        index += 1
+    return {**entry, 'arguments': arguments}
+
+
 def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str], folder: Path, completed: set[int] | None = None) -> list[Finding]:
     path = folder / "cppcheck-db.json"
-    path.write_text(json.dumps(entries))
+    path.write_text(json.dumps([cppcheck_entry(entry) for entry in entries]))
     result = run([tools["cppcheck"], f"--project={path}", "--enable=all", "--inconclusive", "--check-level=exhaustive", "--force", "--error-exitcode=1", "--xml", "--xml-version=2"], scope.root)
     try:
         report = ET.fromstring(result.stderr)
@@ -391,7 +409,8 @@ def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str],
     errors = report.findall("./errors/error")
     if result.returncode not in (0, 1) or (result.returncode and not errors):
         raise Failure(f"cppcheck exit {result.returncode}: {result.stdout}{result.stderr}")
-    if completed is not None and not any(error.get('id') in ('syntaxError', 'internalError', 'preprocessorErrorDirective') for error in errors):
+    blocked = {'syntaxError', 'internalError', 'preprocessorErrorDirective', 'noValidConfiguration'}
+    if completed is not None and not any(error.get('id') in blocked for error in errors):
         completed.update(range(len(entries)))
     for error in errors:
         if error.get("id") == "checkersReport" and error.get("severity") == "information" and not error.findall("location"):
@@ -403,7 +422,7 @@ def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str],
         elif selected:
             location = selected[0]
             findings.append(Finding("cppcheck", location.get("file", ""), int(location.get("line", "0")), error.get("id", "unknown"), error.get("verbose", error.get("msg", ""))))
-        elif error.get("id") in ("syntaxError", "internalError", "preprocessorErrorDirective"):
+        elif error.get("id") in blocked:
             findings.append(failure("cppcheck", f"analysis blocked: {error.get('msg')}"))
     return list(dict.fromkeys(findings))
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from glob import escape
 from pathlib import Path
 from typing import Any
@@ -49,6 +50,27 @@ def suggestions(entry: dict[str, Any], executable: str, headers: list[str]) -> d
     return reports
 
 
+def context_reports(scope: Scope, entry: dict[str, Any], executable: str, headers: list[str], baseline: Path) -> tuple[dict[str, list[tuple[str, int, str]]], dict[str, list[tuple[str, int, str]]]] | Exception:
+    try:
+        report = suggestions(entry, executable, headers)
+        old: dict[str, list[tuple[str, int, str]]] = {}
+        original = Path(entry['file']).resolve()
+        try:
+            relative = original.relative_to(scope.root)
+        except ValueError:
+            relative = None
+        if scope.base and relative is not None and (baseline / relative).is_file():
+            baseline_entry = dict(entry)
+            baseline_entry['file'] = str(baseline / relative)
+            baseline_entry['arguments'] = [baseline_arg(arg, scope.root, baseline) for arg in entry['arguments']]
+            baseline_entry['arguments'] = [str(baseline / relative) if arg == str(original) else arg for arg in baseline_entry['arguments']]
+            baseline_entry['directory'] = str(baseline) if Path(entry['directory']) == scope.root else entry['directory']
+            old = suggestions(baseline_entry, executable, [name for name in headers if (baseline / name).is_file()])
+        return report, old
+    except (Failure, OSError, ValueError, KeyError, TypeError) as error:
+        return error
+
+
 def includes(scope: Scope, entries: list[dict[str, Any]], executable: str, fix: bool, completed: set[int] | None = None) -> list[Finding]:
     findings = []
     headers = scope.files({".h", ".hh", ".hpp", ".hxx"})
@@ -58,21 +80,13 @@ def includes(scope: Scope, entries: list[dict[str, Any]], executable: str, fix: 
             require(["git", "clone", "--quiet", "--shared", "--no-checkout", str(scope.root), str(baseline)], scope.root)
             require(["git", "checkout", "--quiet", "--detach", scope.base], baseline)
         edits: dict[str, set[tuple[str, int, str]]] = {}
-        for index, entry in enumerate(entries):
-            report = suggestions(entry, executable, headers)
-            old: dict[str, list[tuple[str, int, str]]] = {}
-            original = Path(entry["file"]).resolve()
-            try:
-                relative = original.relative_to(scope.root)
-            except ValueError:
+        with ThreadPoolExecutor(max_workers=8) as workers:
+            results = list(workers.map(lambda entry: context_reports(scope, entry, executable, headers, baseline), entries))
+        for index, (entry, result) in enumerate(zip(entries, results)):
+            if isinstance(result, Exception):
+                findings.append(Finding('IWYU', entry['file'], 0, 'failure', str(result)))
                 continue
-            if scope.base and (baseline / relative).is_file():
-                baseline_entry = dict(entry)
-                baseline_entry["file"] = str(baseline / relative)
-                baseline_entry["arguments"] = [baseline_arg(arg, scope.root, baseline) for arg in entry["arguments"]]
-                baseline_entry["arguments"] = [str(baseline / relative) if arg == str(original) else arg for arg in baseline_entry["arguments"]]
-                baseline_entry["directory"] = str(baseline) if Path(entry["directory"]) == scope.root else entry["directory"]
-                old = suggestions(baseline_entry, executable, [name for name in headers if (baseline / name).is_file()])
+            report, old = result
             if completed is not None:
                 completed.add(index)
             for name, items in report.items():

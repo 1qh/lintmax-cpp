@@ -74,6 +74,7 @@ Configure the fork itself to produce `compile_commands.json`; synthetic database
 Isolated scan names cover extra suffixes and uppercase variants; target filenames remain exact.
 Missing generated CMake sources fail the gate; prepare their build prerequisites before invoking it.
 Diagnostic commands replace binary precompiled headers with CMake's textual header because diagnostics raise the language standard.
+Cppcheck receives driver include arguments; Clang tools retain explicit frontend includes to avoid incompatible binary PCH discovery.
 LLVM's dependency scanner reads every CMake compilation context with the diagnostic language standard.
 Every context reaching changed headers or containing changed source enters all three C++ analyzers.
 Missing changed sources and headers unreachable from every compilation context fail.
@@ -84,6 +85,7 @@ Each requires its own CMake cache naming the same source root; primary entries r
 Diagnostic copies preserve build inputs while raising warnings and the C++ standard.
 The packaged MuseScore CMake hook supplies inactive sources and an orphan header through their real owning targets.
 Tool execution failures remain failures even when another stage cannot run.
+IWYU attempts every context with bounded concurrency; one failure cannot hide later contexts.
 Upstream style runs first. Unit and visual tests remain mandatory release gates outside this static gate.
 
 Formatting fixes stay inside changed lines. Edits crossing that boundary remain findings.
@@ -92,6 +94,8 @@ IWYU compares missing-include suggestions with a checkout of the upstream base b
 Preexisting suggestions outside touched files remain upstream's responsibility.
 Analysis errors outside changed lines still fail when they prevent analysis of our changes.
 cppcheck's location-free `checkersReport` information record describes coverage; diagnostic records remain findings.
+`noValidConfiguration` prevents coverage credit even when Cppcheck exits zero.
+Native Objective-C++ crashes fail analysis; [reproducers](docs/native-support.md) grant no rule exceptions.
 
 ## Adoption research
 

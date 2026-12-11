@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from lintmax_cpp.process import WORK
+
 
 class ReleaseTests(unittest.TestCase):
     def test_refuses_before_compile_and_publish(self) -> None:
@@ -16,7 +18,7 @@ class ReleaseTests(unittest.TestCase):
             start = text.index('LINTMAX_FAILED=')
             end = text.index('if [ -n "${MSCORE_APP_FROM:-}" ]; then', start)
             self.assertEqual(text[start:end], fixture)
-        with tempfile.TemporaryDirectory(prefix='lintmax-release-test-') as temporary:
+        with tempfile.TemporaryDirectory(prefix='lintmax-release-test-', dir=WORK) as temporary:
             root = Path(temporary)
             bins = root / 'bin'
             bins.mkdir()
@@ -24,6 +26,7 @@ class ReleaseTests(unittest.TestCase):
                 'git': '#!/bin/sh\nprintf "%s\\n" "$TEST_BRANCH"\n',
                 'cmake': '#!/bin/sh\nprintf "configure %s\\n" "$*" >> "$TEST_TRACE"\nexit "$TEST_CONFIGURE"\n',
                 'uv': '#!/bin/sh\nprintf "%s\\n" "$TEST_BIN"\n',
+                'uncrustify': '#!/bin/sh\nexit 0\n',
                 'lintmax-cpp': '#!/bin/sh\nif [ "$1" = rules ]; then printf "%s\\n" "$TEST_CMAKE"; exit 0; fi\nprintf "gate %s\\n" "$*" >> "$TEST_TRACE"\nexit "$TEST_GATE"\n',
             }
             for name, content in scripts.items():
@@ -33,7 +36,7 @@ class ReleaseTests(unittest.TestCase):
             script = root / 'release.sh'
             script.write_text(fixture + 'echo compile >> "$TEST_TRACE"\necho publish >> "$TEST_TRACE"\n')
             env = dict(os.environ)
-            env.update({'PATH': f'{bins}:{env["PATH"]}', 'HOME': str(root / 'home'), 'SRC': str(root), 'DEPS': str(root / 'deps'), 'HEAD_SHA': 'base', 'BRANCH': '4.7', 'SHORT': '12345678', 'LEAN': '-DPROBE=ON', 'TEST_TRACE': str(root / 'trace'), 'TEST_BIN': str(bins), 'TEST_CMAKE': str(root / 'musescore.cmake')})
+            env.update({'PATH': f'{bins}:{env["PATH"]}', 'HERE': str(root), 'HOME': str(root / 'home'), 'SRC': str(root), 'DEPS': str(root / 'deps'), 'HEAD_SHA': 'base', 'BRANCH': '4.7', 'SHORT': '12345678', 'LEAN': '-DPROBE=ON', 'TEST_TRACE': str(root / 'trace'), 'TEST_BIN': str(bins), 'TEST_CMAKE': str(root / 'musescore.cmake')})
             marker = root / 'home/Library/Logs/mslite-release/FAILED'
             for branch, configure, gate, expected in [('main', '0', '0', 1), ('lite', '1', '0', 1), ('lite', '0', '1', 1), ('lite', '0', '0', 0)]:
                 env.update({'TEST_BRANCH': branch, 'TEST_CONFIGURE': configure, 'TEST_GATE': gate})
@@ -49,6 +52,10 @@ class ReleaseTests(unittest.TestCase):
                         self.assertNotIn('publish', trace)
                     else:
                         self.assertFalse(marker.exists())
+                        formatter = root / 'home/lintmax-cpp/.work/release-formatters/uncrustify'
+                        self.assertTrue(formatter.is_symlink())
+                        self.assertEqual(formatter.readlink(), root / 'tools/uncrustify-compat.py')
+                        self.assertFalse((root / '.build/lintmax-formatters').exists())
                         self.assertIn('--base base --head lite', trace)
                         self.assertLess(trace.index('gate '), trace.index('compile'))
                         self.assertEqual(trace.count('configure '), 3)

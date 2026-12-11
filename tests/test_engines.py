@@ -12,7 +12,7 @@ from unittest.mock import patch
 from functools import cache
 from pathlib import Path
 
-from lintmax_cpp.engine import POLICY_FAMILIES, STYLE, TIDY_CONFIG, TOOL_LANGUAGE_LIMITS, applicable_contexts, cppcheck, database, diagnostic_entry, format_file, newest_standard, qml_compiler_exception, qml_imports, qmllint, suppressions, tidy, tidy_config
+from lintmax_cpp.engine import POLICY_FAMILIES, STYLE, TIDY_CONFIG, TOOL_LANGUAGE_LIMITS, Finding, applicable_contexts, cppcheck, database, diagnostic_entry, format_file, newest_standard, qml_compiler_exception, qml_imports, qmllint, suppressions, tidy, tidy_config
 from lintmax_cpp.dependencies import affected
 from lintmax_cpp.cli import main
 from lintmax_cpp.gate import attempt, gate
@@ -316,9 +316,64 @@ class EngineTests(unittest.TestCase):
         self.control('cppcheck', self.source, '#include <memory>\n#if __has_cpp_attribute(fallthrough)\nauto main() -> int { int* value = nullptr; return *value; }\n#else\n#error compiler attribute unavailable\n#endif\n', lambda: cppcheck(self.scope, self.entries, self.tools, self.build))
         print('Cppcheck frontend: native builtin failure red; real compiler preprocessing and standard model green', flush=True)
 
+    def test_cppcheck_qt_macro_models_complete(self) -> None:
+        project = self.root / 'CMakeLists.txt'
+        project.write_text(project.read_text() + 'find_package(Qt6 REQUIRED COMPONENTS Core)\ntarget_link_libraries(probe PRIVATE Qt6::Core)\n')
+        require([self.tools['cmake'], '-S', str(self.root), '-B', str(self.build)], self.root)
+        entries = [diagnostic_entry(entry, self.standard) for entry in database(self.scope, self.build)]
+        prefix = '#include <QtCore/QObject>\nQ_MOC_INCLUDE("annotation.h")\nclass Probe { Q_GADGET public: enum Kind { Empty }; Q_ENUM(Kind) };\n'
+        self.source.write_text(prefix + 'auto main() -> int { return 0; }\n')
+
+        def checked() -> list[Finding]:
+            completed: set[int] = set()
+            findings = cppcheck(self.scope, entries, self.tools, self.build, completed)
+            self.assertEqual(completed, {0}, str(findings))
+            self.assertFalse(any(finding.rule == 'failure' for finding in findings), str(findings))
+            return [finding for finding in findings if finding.rule == 'nullPointer']
+
+        self.control('cppcheck', self.source, prefix + 'auto main() -> int { int* value = nullptr; return *value; }\n', checked)
+        manifest = json.loads((self.build / 'cppcheck-source-0/sources.json').read_text())
+        command = [argument for argument in manifest['command'] if argument not in ('-E', '-fdirectives-only')]
+        require([*command, '-fsyntax-only'], self.root)
+        print('Cppcheck Qt models: compiler accepts Q_GADGET, Q_ENUM, and Q_MOC_INCLUDE; null defect red; copy restore green', flush=True)
+
+    def test_cppcheck_googletest_models_preserve_changed_headers(self) -> None:
+        include = self.root / 'vendor/include'
+        header = include / 'gtest/gtest.h'
+        header.parent.mkdir(parents=True)
+        prefix = '#pragma once\n#define TEST(A, B) auto A##_##B() -> void\n'
+        header.write_text(prefix + 'inline auto vendor_value() -> int { return 0; }\n')
+        project = self.root / 'CMakeLists.txt'
+        project.write_text(project.read_text() + 'target_include_directories(probe SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/include")\n')
+        require([self.tools['cmake'], '-S', str(self.root), '-B', str(self.build)], self.root)
+        entries = [diagnostic_entry(entry, self.standard) for entry in database(self.scope, self.build)]
+        source = '#include <gtest/gtest.h>\nTEST(Probe, Body) { }\nauto main() -> int { Probe_Body(); return vendor_value(); }\n'
+        self.source.write_text(source)
+
+        def checked() -> list[Finding]:
+            completed: set[int] = set()
+            findings = cppcheck(self.scope, entries, self.tools, self.build, completed)
+            self.assertEqual(completed, {0}, str(findings))
+            self.assertFalse(any(finding.rule == 'failure' for finding in findings), str(findings))
+            return [finding for finding in findings if finding.rule == 'nullPointer']
+
+        defect = source.replace('TEST(Probe, Body) { }', 'TEST(Probe, Body) { int* value = nullptr; *value = 1; }')
+        self.control('cppcheck', self.source, defect, checked)
+        manifest = json.loads((self.build / 'cppcheck-source-0/sources.json').read_text())
+        self.assertIn(str(header.parent), manifest['modeled_roots'])
+        self.assertNotIn(str(header), manifest['retained'])
+        self.scope.lines[str(header.relative_to(self.root))] = None
+        self.control('cppcheck', header, prefix + 'inline auto vendor_value() -> int { int* value = nullptr; return *value; }\n', checked)
+        manifest = json.loads((self.build / 'cppcheck-source-0/sources.json').read_text())
+        self.assertIn(str(header), manifest['retained'])
+        command = [argument for argument in manifest['command'] if argument not in ('-E', '-fdirectives-only')]
+        require([*command, '-fsyntax-only'], self.root)
+        print('Cppcheck GoogleTest models: test-body and changed-header null defects red; both copy restorations green', flush=True)
+
     def test_cppcheck_models_ignore_project_config(self) -> None:
         (self.root / 'qt.cfg').write_text('<invalid project model>')
         (self.root / 'std.cfg').write_text('<invalid project model>')
+        (self.root / 'googletest.cfg').write_text('<invalid project model>')
         self.control('cppcheck', self.source, 'auto main() -> int { int* value = nullptr; return *value; }\n', lambda: cppcheck(self.scope, self.entries, self.tools, self.build))
 
     def test_cppcheck_retained_headers_define_coverage(self) -> None:

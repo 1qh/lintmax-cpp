@@ -94,10 +94,14 @@ Evidence: `.work/cppcheck-rescan.json` and `.work/cppcheck-clang-context.err`.
 
 ## Compiler preprocessing
 
-The fork's compiler resolves its actual macros, frameworks, and forced includes before Cppcheck analyzes project bodies.
+The fork's compiler resolves directives, frameworks, and forced includes before Cppcheck analyzes project bodies.
+`-fdirectives-only` preserves macro definitions for Cppcheck's own expansion and shipped models.
 Original file and line markers preserve changed-line scope.
-Every project header remains represented, including headers marked as system headers.
-External implementations use Cppcheck's shipped standard and Qt library models.
+Every changed project header remains represented, including headers marked as system headers.
+External implementations use Cppcheck's shipped standard, Qt, and GoogleTest library models.
+Unchanged GoogleTest and GoogleMock headers use those models; include roots require their actual public headers.
+Changed vendor headers retain their bodies, so a library name cannot hide changed defects.
+Managed `std.cfg`, `qt.cfg`, and `googletest.cfg` supply macro models; project files cannot replace them.
 [Cppcheck's manual](https://cppcheck.sourceforge.io/manual.html#include-paths), lines 355–361, recommends library models instead of standard-library bodies.
 The `--cppcheck-build-dir` option preserves whole-program checks with parallel analysis; manual lines 407–413 define that requirement.
 
@@ -111,3 +115,8 @@ Every applicable native failure still fails the gate. Complete applicable covera
 
 Eight coverage guards have negative mutation controls; each detected defect passes after copy restoration.
 Evidence: `.work/mutations-run5/audit.json` and each control's red and restored logs.
+
+Qt macro annotations and GoogleTest bodies retain null-dereference controls, with copy restoration required.
+Three source mutations remove directive preservation, vendor modeling, or changed-header retention.
+Each must fail its control; copy restoration must pass.
+Evidence: `.work/model-mutations-run5/verdict.json` and per-control logs.

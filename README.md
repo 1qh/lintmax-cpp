@@ -91,14 +91,16 @@ Diagnostic commands replace binary precompiled headers with CMake's textual head
 The compiler resolves forced includes before Cppcheck; Clang tools retain explicit frontend includes to avoid incompatible binary PCH discovery.
 Cppcheck receives every project body from the real compiler's preprocessing, with original file and line markers.
 Shipped standard and Qt library models represent external implementations, following Cppcheck's documented include guidance.
-Project headers remain included even when the compiler marks them as system headers.
+Changed project headers remain included even when the compiler marks them as system headers.
+Directive preservation lets shipped standard, Qt, and GoogleTest models expand library macros.
+Unchanged GoogleTest and GoogleMock bodies use those models; changed vendor headers retain their bodies.
 Coverage requires each changed dependency in that context's retained source manifest.
 One analysis shares a path cache across compiler outputs; each later analysis starts fresh.
 
 Parallel Cppcheck uses a build directory to retain whole-program analysis.
 An attributed parser failure removes coverage from its own context; unassigned failures require isolated context probes.
 Every submitted context must appear in Cppcheck's execution output before receiving coverage.
-Models load from the managed installation inside a private analysis directory; project `qt.cfg` and `std.cfg` files have no authority.
+Models load from the managed installation inside a private analysis directory; project `qt.cfg`, `std.cfg`, and `googletest.cfg` files have no authority.
 
 LLVM's dependency scanner reads every CMake compilation context with the diagnostic language standard.
 Each scan resolves repeated dependency paths once and retains its raw report plus cache metrics.

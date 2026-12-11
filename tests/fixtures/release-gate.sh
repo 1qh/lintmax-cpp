@@ -6,6 +6,13 @@ if ! (
     echo "lintmax-cpp: expected lite branch after rebase" >&2 || exit 1
     exit 1
   fi
+  MSCORE_UNCRUSTIFY_REAL=$(command -v uncrustify) || exit 1
+  export MSCORE_UNCRUSTIFY_REAL
+  LINTMAX_FORMATTERS="${LINTMAX_CPP_WORK}/release-formatters"
+  mkdir -p "${LINTMAX_FORMATTERS}" || exit 1
+  ln -sfn "${HERE}/tools/uncrustify-compat.py" "${LINTMAX_FORMATTERS}/uncrustify" || exit 1
+  PATH="${LINTMAX_FORMATTERS}:${PATH}"
+  export PATH
   LINTMAX_BIN=$(uv tool dir --bin) || exit 1
   LINTMAX_CMAKE=$("${LINTMAX_BIN}/lintmax-cpp" rules --cmake-include) || exit 1
   for lintmax_profile in release enabled stubs; do

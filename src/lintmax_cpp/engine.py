@@ -21,7 +21,7 @@ from pygments.lexers import get_lexer_by_name
 from pygments.token import Comment
 
 from .process import Failure, require, run
-from .preprocess import canonical_path, cppcheck_source
+from .preprocess import canonical_path, cppcheck_models, cppcheck_source
 from .scope import CPP, QML, Scope, run_exists
 from .toolchain import qml_categories, tool_version
 
@@ -440,8 +440,9 @@ def cppcheck_batch(scope: Scope, entries: list[dict[str, Any]], tools: dict[str,
     build = folder / 'cppcheck-build'
     build.mkdir(exist_ok=True)
     workers = min(8, os.cpu_count() or 1, len(entries))
-    model = Path(tools['cppcheck']).resolve().parents[1] / 'share/cppcheck/cfg/qt.cfg'
-    result = run([tools["cppcheck"], f"--project={path}", f'--cppcheck-build-dir={build}', f'-j{workers}', f'--library={model}', "--enable=all", "--inconclusive", "--check-level=exhaustive", "--force", "--error-exitcode=1", "--xml", "--xml-version=2"], folder, timeout=600 * ((len(entries) + workers - 1) // workers))
+    _, models = cppcheck_models(tools['cppcheck'])
+    libraries = [f'--library={model}' for model in models]
+    result = run([tools["cppcheck"], f"--project={path}", f'--cppcheck-build-dir={build}', f'-j{workers}', *libraries, "--enable=all", "--inconclusive", "--check-level=exhaustive", "--force", "--error-exitcode=1", "--xml", "--xml-version=2"], folder, timeout=600 * ((len(entries) + workers - 1) // workers))
     (folder / 'cppcheck.stdout.log').write_text(result.stdout)
     (folder / 'cppcheck.stderr.xml').write_text(result.stderr)
     try:
@@ -497,6 +498,8 @@ def cppcheck_batch(scope: Scope, entries: list[dict[str, Any]], tools: dict[str,
 
 def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str], folder: Path, completed: set[int] | None = None, applicable: set[int] | None = None) -> list[Finding]:
     judged_contexts: set[int] = set()
+    modeled_macros, _ = cppcheck_models(tools['cppcheck'])
+    changed = frozenset(str((scope.root / name).resolve()) for name in scope.files(CPP))
     paths = lru_cache(maxsize=None)(canonical_path)
     path_lock = Lock()
 
@@ -518,7 +521,7 @@ def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str],
     def prepare(job: tuple[int, dict[str, Any]]) -> tuple[int, dict[str, Any] | Failure]:
         index, entry = job
         try:
-            return index, cppcheck_source(scope.root, entry, folder / f'cppcheck-source-{index}', canonical)
+            return index, cppcheck_source(scope.root, entry, folder / f'cppcheck-source-{index}', canonical, modeled_macros=modeled_macros, changed=changed)
         except (Failure, OSError, ValueError, KeyError, TypeError) as error:
             return index, Failure(str(error))
 

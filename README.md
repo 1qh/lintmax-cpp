@@ -114,6 +114,9 @@ Diagnostic copies preserve build inputs while raising warnings and the C++ stand
 The packaged MuseScore CMake hook supplies inactive sources and an orphan header through their real owning targets.
 Tool execution failures remain failures even when another stage cannot run.
 IWYU attempts every context with bounded concurrency; one failure cannot hide later contexts.
+Native stages share a CPU budget; their combined context workers never exceed online CPUs.
+The dependency scanner runs before those stages and uses at most eight CPUs.
+Missing CPU metadata fails the gate. [Resource guards](docs/resources.md) cover every native worker site.
 Upstream style runs first. Unit and visual tests remain mandatory release gates outside this static gate.
 Upstream style owns layout on exactly the files it judges, including touched files without surviving changed lines.
 MuseScore's upstream stage judges C++ and headers; QML remains subject to qmlformat.
@@ -197,4 +200,4 @@ Tests execute real engines. Each tool receives a planted defect, red assertion, 
 The style fixture fetches pinned upstream assets once and mirrors their transport locally; formatter rules and refusal assertions remain intact.
 Additional guards cover project overrides, wrapped QML category names, changed-line scope, and missing child tools.
 No missing-engine skips.
-Real-engine controls pass locally. Fork adoption remains red; no clean-fork proof applies.
+Real-engine controls require full context coverage. Fork adoption remains unproven; no clean-fork proof applies.

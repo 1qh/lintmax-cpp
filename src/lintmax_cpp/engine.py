@@ -21,6 +21,7 @@ from pygments.lexers import get_lexer_by_name
 from pygments.token import Comment
 
 from .process import Failure, require, run
+from .parallel import parallelism
 from .preprocess import canonical_path, cppcheck_models, cppcheck_source
 from .scope import CPP, QML, Scope, run_exists
 from .toolchain import qml_categories, tool_version
@@ -339,7 +340,7 @@ def tidy(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str], fol
         line_filter.append({"name": name, "lines": spans if spans is not None else [[1, 2147483647]]})
     findings = []
     replacements: dict[str, list[tuple[int, int, bytes]]] = {}
-    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as workers:
+    with ThreadPoolExecutor(max_workers=parallelism().contexts) as workers:
         results = workers.map(lambda job: tidy_unit(job, tools, folder, line_filter, languages[job[0]] if languages is not None else 'c++'), enumerate(entries))
         for index, (entry, exported, result) in enumerate(results):
             if isinstance(result, Failure):
@@ -439,7 +440,7 @@ def cppcheck_batch(scope: Scope, entries: list[dict[str, Any]], tools: dict[str,
     path.write_text(json.dumps([cppcheck_entry(entry) for entry in entries]))
     build = folder / 'cppcheck-build'
     build.mkdir(exist_ok=True)
-    workers = min(8, os.cpu_count() or 1, len(entries))
+    workers = min(parallelism().contexts, len(entries))
     _, models = cppcheck_models(tools['cppcheck'])
     libraries = [f'--library={model}' for model in models]
     result = run([tools["cppcheck"], f"--project={path}", f'--cppcheck-build-dir={build}', f'-j{workers}', *libraries, "--enable=all", "--inconclusive", "--check-level=exhaustive", "--force", "--error-exitcode=1", "--xml", "--xml-version=2"], folder, timeout=600 * ((len(entries) + workers - 1) // workers))
@@ -528,7 +529,7 @@ def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str],
     findings = []
     prepared = []
     original_indices = []
-    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as workers:
+    with ThreadPoolExecutor(max_workers=parallelism().contexts) as workers:
         for index, result in workers.map(prepare, ((index, entry) for index, entry in enumerate(entries) if applicable is None or index in applicable)):
             if isinstance(result, Failure):
                 findings.append(failure('cppcheck', result))
@@ -558,7 +559,7 @@ def cppcheck(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str],
         (directory / 'findings.json').write_text(json.dumps([finding.__dict__ for finding in result], indent=2) + '\n')
         return index, 0 in judged, result
 
-    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as workers:
+    with ThreadPoolExecutor(max_workers=parallelism().contexts) as workers:
         for index, judged, result in workers.map(unit, ((index, entry) for index, entry in enumerate(prepared) if index not in batch_completed | batch_blocked)):
             if judged:
                 judged_contexts.add(original_indices[index])

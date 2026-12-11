@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import json
-import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from .process import Failure, require
+from .parallel import parallelism
 from .scope import CPP, Scope
 
 
@@ -28,7 +28,7 @@ def affected(scope: Scope, entries: list[dict[str, Any]], tools: dict[str, str],
         scans.append({**entry, 'arguments': [tools[driver], *[arg for arg in entry['arguments'][1:] if not arg.startswith('-W')]]})
     commands = folder / 'dependency-commands.json'
     commands.write_text(json.dumps(scans))
-    output = require([tools['clang-scan-deps'], f'-compilation-database={commands}', '-format=experimental-full', '-j', str(min(8, os.cpu_count() or 1))], scope.root, timeout=1200)
+    output = require([tools['clang-scan-deps'], f'-compilation-database={commands}', '-format=experimental-full', '-j', str(parallelism().scanner)], scope.root, timeout=1200)
     (folder / 'dependency-report.json').write_text(output)
     report = json.loads(output)
     units = report['translation-units']

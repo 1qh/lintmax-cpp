@@ -12,6 +12,7 @@ from .dependencies import affected
 from .engine import TOOL_LANGUAGE_DOCS, Finding, applicable_contexts, cppcheck, database, diagnostic_entry, failure, format_file, newest_standard, qmllint, suppressions, tidy, upstream_style
 from .includes import includes
 from .process import Failure, WORK
+from .parallel import parallelism
 from .scope import CPP, QML, Scope, discover, source_state
 
 STAGES = ("upstream-style", "policy", "clang-format", "clang-tidy", "cppcheck", "IWYU", "qmllint", "qmlformat")
@@ -87,7 +88,7 @@ def analyze(scope: Scope, tools: dict[str, str], build: Path, fix: bool, coverag
                         "cppcheck": lambda: [capability_failures['cppcheck']] if 'cppcheck' in capability_failures else cppcheck(scope, entries, tools, Path(folder), completed['cppcheck'], applicable['cppcheck']),
                         "IWYU": lambda: [capability_failures['IWYU']] if 'IWYU' in capability_failures else includes(scope, entries, tools["include-what-you-use"], False, completed['IWYU'], artifact_root / 'IWYU', applicable['IWYU']),
                     }
-                    with ThreadPoolExecutor(max_workers=3) as workers:
+                    with ThreadPoolExecutor(max_workers=parallelism().stages) as workers:
                         tasks = {workers.submit(attempt, name, action): name for name, action in actions.items()}
                         for task in as_completed(tasks):
                             name = tasks[task]

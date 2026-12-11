@@ -10,6 +10,7 @@ from typing import Any
 
 from .engine import Finding
 from .process import Failure, require, run
+from .parallel import parallelism
 from .scope import Scope
 
 
@@ -93,7 +94,7 @@ def includes(scope: Scope, entries: list[dict[str, Any]], executable: str, fix: 
                 (artifacts / f'context-{index}.json').write_text(json.dumps(payload, indent=2) + '\n')
             return result
 
-        with ThreadPoolExecutor(max_workers=8) as workers:
+        with ThreadPoolExecutor(max_workers=parallelism().contexts) as workers:
             results = list(workers.map(record, enumerate(entries)))
         for index, (entry, result) in enumerate(zip(entries, results)):
             if result is None:

@@ -42,9 +42,9 @@ jobs:
       - name: Types
         run: uv run --with ty ty check src tests
       - name: Preserve failure evidence
-        if: ${{ failure() && hashFiles('.work/*.log') != '' }}
+        if: ${{ failure() && hashFiles('.work/**/*.log') != '' }}
         uses: actions/upload-artifact@main
         with:
           name: failure-evidence
-          path: .work/*.log
+          path: .work/**/*.log
           include-hidden-files: true

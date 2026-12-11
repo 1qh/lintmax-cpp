@@ -70,6 +70,57 @@ class EngineTests(unittest.TestCase):
     def test_clang_format(self) -> None:
         self.control('clang-format', self.source, 'int main(){return 0;}\n', lambda: format_file(self.scope, 'main.cpp', self.tools, False))
 
+    def test_real_native_concurrency_uses_shared_budget(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        from lintmax_cpp.dependencies import require as scan_require
+        from lintmax_cpp.engine import run as engine_run
+
+        project = self.root / 'CMakeLists.txt'
+        project.write_text(project.read_text() + 'add_executable(second main.cpp)\ntarget_compile_definitions(second PRIVATE PROBE_CONTEXT=1)\n')
+        require([self.tools['cmake'], '-S', str(self.root), '-B', str(self.build)], self.root)
+        (self.root / '.gitignore').write_text('build/\n*.saved\n')
+        require(['git', 'init', '--quiet'], self.root)
+        require(['git', 'add', '--', '.gitignore', 'main.cpp', 'Probe.qml', 'CMakeLists.txt'], self.root)
+        for cpus in (1, 2, 10):
+            pools = {'stages': [], 'contexts': []}
+            scanner = []
+            cppcheck_jobs = []
+
+            def context_pool(*arguments, **keywords):
+                pools['contexts'].append(keywords['max_workers'])
+                return ThreadPoolExecutor(*arguments, **keywords)
+
+            def stage_pool(*arguments, **keywords):
+                pools['stages'].append(keywords['max_workers'])
+                return ThreadPoolExecutor(*arguments, **keywords)
+
+            def scanned(arguments, *positional, **keywords):
+                if arguments[0] == self.tools['clang-scan-deps']:
+                    scanner.append(int(arguments[arguments.index('-j') + 1]))
+                return scan_require(arguments, *positional, **keywords)
+
+            def executed(arguments, *positional, **keywords):
+                if arguments[0] == self.tools['cppcheck']:
+                    cppcheck_jobs.extend(int(argument[2:]) for argument in arguments if argument.startswith('-j'))
+                return engine_run(arguments, *positional, **keywords)
+
+            with self.subTest(cpus=cpus), patch('lintmax_cpp.parallel.os.cpu_count', return_value=cpus), patch('lintmax_cpp.engine.ThreadPoolExecutor', side_effect=context_pool), patch('lintmax_cpp.includes.ThreadPoolExecutor', side_effect=context_pool), patch('lintmax_cpp.gate.ThreadPoolExecutor', side_effect=stage_pool), patch('lintmax_cpp.dependencies.require', side_effect=scanned), patch('lintmax_cpp.engine.run', side_effect=executed):
+                coverage = {}
+                findings, counts = gate(self.root, None, None, self.build, self.tools, False, coverage)
+                self.assertEqual(findings, [])
+                self.assertTrue(all(count == 0 for count in counts.values()))
+                self.assertTrue(pools['stages'])
+                self.assertTrue(pools['contexts'])
+                self.assertLessEqual(max(pools['stages']) * max(pools['contexts']), cpus)
+                self.assertTrue(scanner)
+                self.assertTrue(all(count <= cpus for count in scanner))
+                self.assertTrue(cppcheck_jobs)
+                self.assertLessEqual(max(pools['stages']) * max(cppcheck_jobs), cpus)
+                for name in ('clang-tidy', 'cppcheck', 'IWYU'):
+                    self.assertEqual(coverage[name]['completed_context_count'], 2, name)
+                    self.assertEqual(coverage[name]['judged_count'], 1, name)
+        print('Native budget: real engines cover every context on 1, 2, and 10 CPUs; combined workers never exceed the CPU budget', flush=True)
+
     def test_full_gate_readonly_fix_and_coverage(self) -> None:
         (self.root / '.gitignore').write_text('build/\n*.saved\n')
         require(['git', 'init', '--quiet'], self.root)

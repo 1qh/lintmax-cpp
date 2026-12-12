@@ -19,6 +19,14 @@ TEMP.mkdir(exist_ok=True)
 tempfile.tempdir = str(TEMP)
 os.environ.update({name: str(tempfile.tempdir) for name in ("TMPDIR", "TEMP", "TMP")})
 MAX_FAILURE_LENGTH = 1800
+COMPILER_ENVIRONMENT = frozenset({
+    "CPATH",
+    "C_INCLUDE_PATH",
+    "CPLUS_INCLUDE_PATH",
+    "OBJC_INCLUDE_PATH",
+    "OBJCPLUS_INCLUDE_PATH",
+    "CCC_OVERRIDE_OPTIONS",
+})
 
 
 class RequireOptions(TypedDict, total=False):
@@ -84,8 +92,14 @@ def run(
         raise Failure(msg) from error
 
 
-def require(args: list[str], cwd: Path, data: str | None = None, timeout: int = 600) -> str:
-    result = run(args, cwd, data, timeout)
+def require(
+    args: list[str],
+    cwd: Path,
+    data: str | None = None,
+    timeout: int = 600,
+    env: dict[str, str] | None = None,
+) -> str:
+    result = run(args, cwd, data, timeout, env)
     if result.returncode:
         with tempfile.NamedTemporaryFile(
             encoding="utf-8",
@@ -101,3 +115,23 @@ def require(args: list[str], cwd: Path, data: str | None = None, timeout: int = 
         msg = f"{args[0]}: exit {result.returncode}; {len(args) - 1} arguments; log: {artifact.name}\n{summary}"
         raise Failure(msg)
     return result.stdout
+
+
+def compiler_run(
+    args: list[str],
+    cwd: Path,
+    data: str | None = None,
+    timeout: int = 600,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    return run(args, cwd, data, timeout, env=compiler_environment(env))
+
+
+def compiler_environment(env: dict[str, str] | None = None) -> dict[str, str]:
+    return {
+        name: value for name, value in (os.environ if env is None else env).items() if name not in COMPILER_ENVIRONMENT
+    }
+
+
+def compiler_require(args: list[str], cwd: Path, data: str | None = None, timeout: int = 600) -> str:
+    return require(args, cwd, data, timeout, env=compiler_environment())

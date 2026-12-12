@@ -6,7 +6,8 @@ from pathlib import Path
 from typing import Any
 
 from .parallel import parallelism
-from .process import Failure, require
+from .process import Failure
+from .process import compiler_require as require
 from .scope import CPP, Scope
 
 

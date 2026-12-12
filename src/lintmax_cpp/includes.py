@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, Unpack
 
 from .engine import Finding
 from .parallel import parallelism
-from .process import Failure, require, run
+from .process import Failure, require
+from .process import compiler_run as run
 
 if TYPE_CHECKING:
     from .scope import Scope

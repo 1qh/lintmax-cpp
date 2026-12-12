@@ -4,7 +4,6 @@ import difflib
 import json
 import os
 import re
-import shlex
 import shutil
 import tempfile
 import xml.etree.ElementTree as ET
@@ -19,9 +18,11 @@ import yaml
 from pygments.lexers import get_lexer_by_name
 from pygments.token import Comment
 
+from .compilation import normalize_entry
 from .parallel import parallelism
 from .preprocess import PreprocessPolicy, canonical_path, cppcheck_models, cppcheck_source
-from .process import Failure, require, run
+from .process import Failure, require
+from .process import compiler_run as run
 from .scope import CPP, QML, Scope, run_exists
 from .toolchain import qml_categories, tool_version
 
@@ -392,7 +393,7 @@ def compilation_entries(root: Path, build: Path) -> list[dict[str, Any]]:
     if not isinstance(entries, list) or not entries:
         msg = f"empty or invalid compilation database: {path}"
         raise Failure(msg)
-    return entries
+    return [normalize_entry(entry, build) for entry in entries]
 
 
 def database(scope: Scope, build: Path) -> list[dict[str, Any]]:
@@ -400,27 +401,16 @@ def database(scope: Scope, build: Path) -> list[dict[str, Any]]:
     normalized = []
     present = set()
     for entry in entries:
-        directory = Path(entry["directory"]).resolve()
-        file = (directory / entry["file"]).resolve()
-        args = entry.get("arguments") or shlex.split(entry["command"])
-        if not args or not file.is_file():
-            msg = f"invalid compilation entry: {entry}"
-            raise Failure(msg)
-        normalized.append({"directory": str(directory), "file": str(file), "arguments": args})
-        present.add(str(file))
+        normalized.append(entry)
+        present.add(str(Path(entry["file"]).resolve()))
     sources = scope.files({".c", ".cc", ".cpp", ".cxx", ".m", ".mm"})
     wanted = {str(scope.root / name) for name in sources}
     missing = wanted - present
     for variant in sorted((build / "lintmax-variants").glob("*/compile_commands.json")):
         for entry in compilation_entries(scope.root, variant.parent):
-            directory = Path(entry["directory"]).resolve()
-            file = (directory / entry["file"]).resolve()
+            file = Path(entry["file"]).resolve()
             if str(file) in missing:
-                args = entry.get("arguments") or shlex.split(entry["command"])
-                if not args or not file.is_file():
-                    msg = f"invalid supplemental compilation entry: {file}"
-                    raise Failure(msg)
-                normalized.append({"directory": str(directory), "file": str(file), "arguments": args})
+                normalized.append(entry)
                 present.add(str(file))
     for name in sources:
         if str(scope.root / name) not in present:
@@ -429,7 +419,7 @@ def database(scope: Scope, build: Path) -> list[dict[str, Any]]:
     headers = scope.files({".h", ".hh", ".hpp", ".hxx"})
     if headers:
         return normalized
-    return [entry for entry in normalized if entry["file"] in wanted]
+    return [entry for entry in normalized if str(Path(entry["file"]).resolve()) in wanted]
 
 
 def newest_standard(compiler: str, cwd: Path) -> str:
@@ -458,9 +448,9 @@ def diagnostic_entry(entry: dict[str, Any], standard: str) -> dict[str, Any]:
         else:
             textual.append(original[index])
             index += 1
-    args = []
+    args = [textual[0], "--no-default-config"]
     skip = False
-    for arg in textual:
+    for arg in textual[1:]:
         if skip:
             skip = False
             continue

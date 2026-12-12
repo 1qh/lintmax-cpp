@@ -84,6 +84,14 @@ QML syntax errors block analysis even outside changed lines.
 | qmlformat | Ignore project settings; normalize with Qt's parser; compare changes against scope; upstream-owned layout yields. |
 
 Configure the fork itself to produce `compile_commands.json`; synthetic databases are rejected without CMake configure evidence.
+Compilation entries follow [Clang's database specification](https://clang.llvm.org/docs/JSONCompilationDatabase.html#format).
+Both command strings and argument arrays work; relative working directories start at the database directory.
+Symlink paths retain their spelling; optional output fields survive normalization.
+Generated source paths remain valid entries before generation; missing inputs still fail dependency analysis and receive no coverage.
+Explicit include and framework paths survive every diagnostic adapter, including broad paths that expose conflicting dependencies.
+Compiler processes discard ambient include variables and `CCC_OVERRIDE_OPTIONS`; diagnostic entries disable implicit driver configuration files.
+Compiler builtin and SDK headers remain available through normal driver discovery.
+Input contract and mutation controls: [compilation inputs](docs/compilation.md).
 Isolated scan names cover extra suffixes and uppercase variants; target filenames remain exact.
 Missing generated CMake sources fail the gate; prepare their build prerequisites before invoking it.
 Diagnostic commands replace binary precompiled headers with CMake's textual header because diagnostics raise the language standard.

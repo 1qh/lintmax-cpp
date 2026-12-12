@@ -1,7 +1,8 @@
 # Verification
 
 Scope: repository fixtures only. MuseScoreLite gating and publication remain outside this run.
-Lead owns commit and push. Candidate version: 0.1.16.
+Lead owns commit and push. Candidate version: 0.1.17.
+Compilation contracts, six argument adapters, and eight mutation controls: [compilation inputs](compilation.md).
 
 ## Policy
 
@@ -27,13 +28,13 @@ Proof: `.work/run4-release-snapshot-control.log`; divergent working source stays
 
 | Check | Evidence | Status |
 | - | - | - |
-| lintmax-py fix | `.work/run5-fix-ship-final.log` | Exit 0; exactly `ok`. |
-| lintmax-py check | `.work/run5-check-ship.log` | Exit 0; exactly `ok`. |
-| Python types | `.work/run5-types-final.log` | Exit 0; all checks pass. |
-| Shell sweep | `.work/run5-shell-sweep.log` | Exit 0; 142 scripts; zero reviewed exceptions. |
-| README claims | `.work/run5-claim-readme.log` | All 75 atoms survive. |
+| lintmax-py fix | `.work/run6-fix.log` | Exit 0; exactly `ok`. |
+| lintmax-py check | `.work/run6-check.log` | Exit 0; exactly `ok`. |
+| Python types | `.work/run6-types-final.log` | Exit 0; all checks pass. |
+| Shell sweep | `.work/run6-shell-sweep.log` | Exit 0; 144 scripts; zero reviewed exceptions. |
+| README claims | `.work/run6-claim-readme.log` | All 77 atoms survive. |
 | Language applicability | `.work/run5-applicability-verified.log` | Exit 0; compiler and every applicable analyzer complete. |
-| Full fixture suite | `.work/run5-tests-ship.log` | Exit 0; 80 tests; zero failures or skips. |
+| Full fixture suite | `.work/run6-tests.log` | Exit 0; 86 tests; zero failures or skips. |
 
 The engine tests retain 58 test names and 203 assertions.
 Cppcheck 2.23.0's audited C/C++ support limit lives in `docs/native-support.md`; unknown versions attempt the full language scope.
@@ -63,12 +64,12 @@ Real upstream lookup: `.work/run5-live-latest.json`; redirect controls: `.work/r
 
 Self-update runs the new interpreter with a bounded wait and propagates its exit status.
 
-Changed files and first changed lines: `.work/run5-changes.json`; complete patch: `.work/run5-changes.patch`.
+Changed files and changed lines: `.work/run6-changes.json`; tracked source patch: `.work/run6-review.patch`.
 Superseded proof paths, lint counts, and source positions: `.work/run5-verification-triage.json`.
 
 ## Handoff
 
 Worktree ready for the lead's review, commit, and push.
-The index retains the original staged subset; the complete change includes working-tree edits and `docs/verification.md`.
+The index is empty; changes include working-tree edits and new compilation documentation, implementation, and tests.
 Fork coverage and findings remain UNPROVEN; prior proof index: `.work/report-before-current-run4.md`.
 No commit, push, or MuseScoreLite publication runs here.

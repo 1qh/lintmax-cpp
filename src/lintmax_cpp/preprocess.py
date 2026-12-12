@@ -9,7 +9,8 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .process import Failure, run
+from .process import Failure
+from .process import compiler_run as run
 
 if TYPE_CHECKING:
     from collections.abc import Callable

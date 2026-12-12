@@ -2,11 +2,11 @@ name: check
 on:
   push:
     branches:
-      - '**'
+      - "**"
   pull_request:
   workflow_dispatch:
   schedule:
-    - cron: '23 2 * * *'
+    - cron: "23 2 * * *"
 permissions:
   contents: read
 concurrency:

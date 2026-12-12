@@ -9,9 +9,90 @@ from typing import Any
 from . import __version__
 from .engine import QML_COMPILER_EXCEPTIONS, STYLE, TIDY_CONFIG, TIDY_LANGUAGE_EXCEPTIONS, TOOL_LANGUAGE_LIMITS
 from .gate import gate
-from .process import Failure, WORK, require
+from .process import WORK, Failure, require
 from .toolchain import ensure_latest, qml_categories
 from .update import self_update
+
+
+def _policy() -> dict[str, Any]:
+    return {
+        "clang_tidy": json.loads(TIDY_CONFIG),
+        "clang_tidy_language_exceptions": {
+            version: {language: sorted(checks) for language, checks in languages.items()}
+            for version, languages in TIDY_LANGUAGE_EXCEPTIONS.items()
+        },
+        "layout_owner": "upstream-style on its judged files; clang-format and qmlformat elsewhere",
+        "native_language_limits": {
+            name: {version: sorted(languages) for version, languages in versions.items()}
+            for name, versions in TOOL_LANGUAGE_LIMITS.items()
+        },
+        "qml_compiler_exceptions": {version: sorted(names) for version, names in QML_COMPILER_EXCEPTIONS.items()},
+    }
+
+
+def _rules(args: argparse.Namespace, tools: dict[str, str]) -> None:
+    if args.cmake_include:
+        sys.stdout.write(str(Path(__file__).with_name("musescore.cmake")) + "\n")
+        return
+    policy = _policy()
+    lines = [
+        require([tools["clang-tidy"], "--list-checks", f"--config={TIDY_CONFIG}"], Path(args.path).resolve()).rstrip(),
+        "clang-format: " + STYLE,
+        "cppcheck: --enable=all --inconclusive --check-level=exhaustive --force",
+        "IWYU: all include and declaration suggestions",
+        "native language limits: " + json.dumps(policy["native_language_limits"], sort_keys=True),
+        "clang-tidy language exceptions: " + json.dumps(policy["clang_tidy_language_exceptions"], sort_keys=True),
+        "qmllint: " + ", ".join(f"{name}=error" for name in qml_categories(tools["qmllint"], Path(args.path).resolve())),
+        "compiler: -Weverything -Werror; C++98 compatibility exceptions: docs/strictness.md",
+        "qmllint compiler exceptions: " + json.dumps(policy["qml_compiler_exceptions"], sort_keys=True),
+        (
+            "upstream-style, clang-format, qmlformat, source suppression policy: enabled; "
+            "upstream style owns layout on its judged files; exceptions: docs/strictness.md"
+        ),
+    ]
+    sys.stdout.write("\n".join(lines) + "\n")
+
+
+def _execute(args: argparse.Namespace) -> int:
+    if args.report and not args.report.resolve().is_relative_to(WORK):
+        msg = f"report must stay inside {WORK}: {args.report}"
+        raise Failure(msg)
+    self_update()
+    tools = ensure_latest()
+    if args.command == "rules":
+        _rules(args, tools)
+        return 0
+    root = Path(args.path).resolve()
+    coverage: dict[str, Any] = {}
+    findings, counts = gate(
+        root,
+        args.base,
+        args.head,
+        (args.build or root / "build.release").resolve(),
+        tools,
+        fix=args.command == "fix",
+        coverage=coverage,
+    )
+    if args.report:
+        args.report.write_text(
+            json.dumps(
+                {
+                    "coverage": coverage,
+                    "counts": counts,
+                    "findings": [finding.__dict__ for finding in findings],
+                    "policy": _policy(),
+                    "version": __version__,
+                },
+                indent=2,
+            )
+            + "\n",
+        )
+    if findings:
+        for finding in findings:
+            sys.stderr.write(finding.text() + "\n")
+        return 1
+    sys.stdout.write("ok\n")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -27,41 +108,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmake_include and args.command != "rules":
         parser.error("--cmake-include requires rules")
     if args.command == "version":
-        print(__version__)
+        sys.stdout.write(__version__ + "\n")
         return 0
-    root = Path(args.path).resolve()
     try:
-        if args.report and not args.report.resolve().is_relative_to(WORK):
-            raise Failure(f'report must stay inside {WORK}: {args.report}')
-        self_update()
-        tools = ensure_latest()
-        if args.command == "rules":
-            if args.cmake_include:
-                print(Path(__file__).with_name("musescore.cmake"))
-                return 0
-            print(require([tools["clang-tidy"], "--list-checks", f"--config={TIDY_CONFIG}"], root).rstrip())
-            print("clang-format: " + STYLE)
-            print("cppcheck: --enable=all --inconclusive --check-level=exhaustive --force")
-            print("IWYU: all include and declaration suggestions")
-            print('native language limits: ' + json.dumps({name: {version: sorted(languages) for version, languages in versions.items()} for name, versions in TOOL_LANGUAGE_LIMITS.items()}, sort_keys=True))
-            print('clang-tidy language exceptions: ' + json.dumps({version: {language: sorted(checks) for language, checks in languages.items()} for version, languages in TIDY_LANGUAGE_EXCEPTIONS.items()}, sort_keys=True))
-            print("qmllint: " + ", ".join(f"{name}=error" for name in qml_categories(tools["qmllint"], root)))
-            print("compiler: -Weverything -Werror; C++98 compatibility exceptions: docs/strictness.md")
-            print("qmllint compiler exceptions: " + json.dumps({version: sorted(names) for version, names in QML_COMPILER_EXCEPTIONS.items()}, sort_keys=True))
-            print("upstream-style, clang-format, qmlformat, source suppression policy: enabled; upstream style owns layout on its judged files; exceptions: docs/strictness.md")
-            return 0
-        coverage: dict[str, Any] = {}
-        findings, counts = gate(root, args.base, args.head, (args.build or root / "build.release").resolve(), tools, args.command == "fix", coverage)
-        if args.report:
-            args.report.write_text(json.dumps({"coverage": coverage, "counts": counts, "findings": [finding.__dict__ for finding in findings], "policy": {"clang_tidy": json.loads(TIDY_CONFIG), 'clang_tidy_language_exceptions': {version: {language: sorted(checks) for language, checks in languages.items()} for version, languages in TIDY_LANGUAGE_EXCEPTIONS.items()}, "layout_owner": "upstream-style on its judged files; clang-format and qmlformat elsewhere", 'native_language_limits': {name: {version: sorted(languages) for version, languages in versions.items()} for name, versions in TOOL_LANGUAGE_LIMITS.items()}, "qml_compiler_exceptions": {version: sorted(names) for version, names in QML_COMPILER_EXCEPTIONS.items()}}, "version": __version__}, indent=2) + "\n")
-        if findings:
-            for finding in findings:
-                print(finding.text(), file=sys.stderr)
-            return 1
-        print("ok")
-        return 0
+        return _execute(args)
     except (Failure, OSError, ValueError, KeyError, TypeError) as error:
-        print(f"lintmax-cpp: {error}", file=sys.stderr)
+        sys.stderr.write(f"lintmax-cpp: {error}\n")
         return 1
 
 

@@ -25,7 +25,7 @@ Missing tools, failed refreshes, stale registry packages, invalid reports, and i
 ## Commands
 
 | Command | Behavior |
-| --- | --- |
+| - | - |
 | `lintmax-cpp fix [path]` | Default. Format, apply scoped fixes, then run full gate. |
 | `lintmax-cpp check [path]` | Same checks; target source remains read-only. |
 | `lintmax-cpp version` | Package version. |
@@ -72,7 +72,7 @@ QML syntax errors block analysis even outside changed lines.
 ## Gate
 
 | Stage | Policy |
-| --- | --- |
+| - | - |
 | Upstream style | Run upstream-base `checkcodestyle.cmake` over all touched C++ files in one isolated scan; reject every diff. |
 | Source policy | Reject scoped source suppressions; project rule settings have no authority. |
 | clang-format | Explicit gate style; changed-line mode; no project style inheritance; upstream-owned layout yields. |
@@ -87,6 +87,8 @@ Configure the fork itself to produce `compile_commands.json`; synthetic database
 Isolated scan names cover extra suffixes and uppercase variants; target filenames remain exact.
 Missing generated CMake sources fail the gate; prepare their build prerequisites before invoking it.
 Diagnostic commands replace binary precompiled headers with CMake's textual header because diagnostics raise the language standard.
+The style clone materializes committed floor assets and scoped source copies; unrelated project files remain absent.
+One Git probe identifies every formatting change; findings name each changed file.
 
 The compiler resolves forced includes before Cppcheck; Clang tools retain explicit frontend includes to avoid incompatible binary PCH discovery.
 Cppcheck receives every project body from the real compiler's preprocessing, with original file and line markers.
@@ -140,7 +142,7 @@ Live registry and release checks: 2026-12-11. Versions below record research; ru
 Every job compares two maintained engines or records maintenance limits.
 
 | Job | Pick, newest stable release | Alternative, newest release | Reason |
-| --- | --- | --- | --- |
+| - | - | - | - |
 | C++ diagnostics | LLVM clang-tidy 23.1.7, 2026-12-02 | GCC analyzer 16.2, 2026-08-07 | LLVM supplies check inventory, compilation databases, line filters, and fixits. GCC lacks equivalent fix coverage. |
 | C++ format | LLVM clang-format 23.1.7, 2026-12-02 | Uncrustify 0.84.0, 2026-11-29 | clang-format supplies line ranges. Uncrustify remains MuseScore's mandatory style floor. |
 | Independent analysis | cppcheck 2.22.0, 2026-09-19 | GCC analyzer 16.2, 2026-08-07 | cppcheck supplies independent analysis, inconclusive findings, and exhaustive checking. GCC remains compiler-coupled. |
@@ -169,6 +171,7 @@ Tool documentation: [clang-tidy](https://clang.llvm.org/extra/clang-tidy/),
 ## Updates
 
 Tool refresh checks upstream releases and package registry versions at least daily.
+Package inventory changes invalidate the daily stamp immediately; refresh then verifies upstream releases and actual binaries again.
 LLVM's current stable major supplies clang-tidy, clang-format, and clangd together.
 IWYU must match that major. Qt Declarative supplies qmllint and qmlformat together.
 Wildcard check selection and discovered QML categories inherit new rules automatically.
@@ -198,6 +201,8 @@ uv run --with ty ty check src tests
 
 Tests execute real engines. Each tool receives a planted defect, red assertion, restoration by copy, and green assertion.
 The style fixture fetches pinned upstream assets once and mirrors their transport locally; formatter rules and refusal assertions remain intact.
+Release controls execute the repository fixture by default because sibling working trees can change independently.
+`MSLITE_RELEASE_SCRIPT` selects external wiring; comparison reads its repository's committed `HEAD`.
 Additional guards cover project overrides, wrapped QML category names, changed-line scope, and missing child tools.
 No missing-engine skips.
 Real-engine controls require full context coverage. Fork adoption remains unproven; no clean-fork proof applies.

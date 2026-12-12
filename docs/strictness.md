@@ -15,7 +15,7 @@ Audit family membership and exceptions on every tool update.
 provide these descriptions. Counts use the installed tool inventory.
 
 | Family | Checks | Documentation line | Named policy |
-| --- | ---: | ---: | --- |
+| - | -: | -: | - |
 | abseil | 20 | 70 | Abseil library |
 | altera | 5 | 71 | OpenCL programming for FPGAs |
 | android | 15 | 72 | Android |
@@ -50,7 +50,7 @@ Evidence artifacts: `.work/legacy/lintmax-cpp-libc-conflict.log`, `.work/legacy/
 ## Individual exceptions
 
 | Rule | Correct reproducer | Conflict | Decision |
-| --- | --- | --- | --- |
+| - | - | - | - |
 | clang-diagnostic-c++98-compat | `auto main() -> int { return 0; }` | Standard trailing returns require C++11; modernize demands them. | Keep modernize; diagnose newest accepted standard. |
 | clang-diagnostic-c++98-compat-pedantic | `using Count = long long;` | The current standard provides `long long`; C++98 lacks it. | Keep standard integer types; diagnose newest accepted standard. |
 | misc-no-recursion / Objective-C++ on LLVM 23.1.7 | [Exact-class dispatch](objc-dispatch.md); compiler and runtime exit 0 | Nonrecursive dynamic dispatch crashes the check in `handleSCC`. | Exclude only this check in Objective-C++ contexts on this version. C and C++ retain it. |
@@ -84,7 +84,7 @@ Project configuration cannot grant this exception; the gate selects files throug
 Review this exception whenever an upstream formatter or either gate formatter updates.
 
 | Losing rule | Evidence | Retained rule and reason |
-| --- | --- | --- |
+| - | - | - |
 | clang-format / layout on upstream-judged files | LLVM 23.1.7 places access labels at column 3; Uncrustify 0.84.0 requires column 1. | Upstream checkcodestyle.cmake; upstream style remains the fork's mandatory floor. |
 | qmlformat / layout on upstream-judged files | Same ownership rule applies only when upstream actually judges QML. MuseScore's current stage judges no QML. | Upstream layout where applicable; every uncovered QML file still receives qmlformat. |
 
@@ -112,7 +112,7 @@ Rule `compiler` remains enabled at error. Exact reports below receive exceptions
 Every Qt update requires a fresh audit.
 
 | Rule and operation | Evidence | Reason |
-| --- | --- | --- |
+| - | - | - |
 | compiler / generate_SetUnwindHandler | Valid `try/finally` below; runtime exit 0 | Install exception handling for valid JavaScript. |
 | compiler / generate_UnwindDispatch | Same input and runtime proof | Complete valid exception handling. |
 | compiler / generate_UnwindToLabel | Same input and runtime proof | Preserve the return through `finally`. |

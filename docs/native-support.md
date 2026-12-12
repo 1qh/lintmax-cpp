@@ -1,7 +1,7 @@
 # Native support
 
 Status: applicable native failures fail the gate. One version-bound clang-tidy exception covers proven nonrecursive Objective-C++ dispatch.
-Tool versions: LLVM 23.1.7; IWYU 0.27.
+Tool versions: LLVM 23.1.7; Cppcheck 2.23.0; IWYU 0.27.
 
 ## Objective-C recursion
 
@@ -22,14 +22,19 @@ A crash from any enabled check cannot count as a completed analysis.
 ## Language applicability
 
 Compiler jobs supply their language through LLVM's dependency report; filenames never substitute for that evidence.
-Cppcheck 2.22.0 and IWYU 0.27 judge C/C++ contexts, including their headers.
+Cppcheck 2.22.0 and 2.23.0, plus IWYU 0.27, judge C/C++ contexts, including their headers.
 Their Objective-C and Objective-C++ contexts are inapplicable; reports name every affected file, language, and this documentation pointer.
 Headers with C/C++ contexts still receive every applicable C/C++ analysis.
 Language limits expire with the tool version; an update attempts the full scope before a fresh audit.
 
-[Cppcheck's manual](https://cppcheck.sourceforge.io/manual.html#introduction), introduction line 2, defines its scope as C/C++ code.
+[Cppcheck's manual](https://cppcheck.sourceforge.io/manual.html#introduction), introduction line 3, defines its scope as C/C++ code.
 The real C++ control completes analysis; the valid Objective-C++ app-menu hook instead reports `syntaxError` and critical checker errors.
 Evidence: `.work/cppcheck-applicability-run5/positive/result.json` and `.work/cppcheck-applicability-run5/objective-cpp/result.json`.
+
+Cppcheck 2.23.0 completes the real C++ fixture and rejects the valid Objective-C++ dispatch fixture with `syntaxError` and critical checker errors.
+Clang completes both compilation contexts; Cppcheck completes only the C++ context before applying its audited language limit.
+The limit applies only to 2.22.0 and 2.23.0; every other version attempts both languages before re-audit.
+Evidence: `.work/run5-cppcheck-2.23-audit.json` and `test_native_language_applicability_and_dispatch_exception` in `tests/test_engines.py`.
 
 [Swift's IWYU guide](https://github.com/swiftlang/swift/blob/main/docs/HowToGuides/RunningIncludeWhatYouUse.md#L179), line 179, states:
 “We filter out Objective-C files because IWYU does not support Objective-C.”
@@ -41,7 +46,7 @@ Clang applies to all 149. Cppcheck and IWYU apply to 146 files through 900 C++ c
 Four Objective-C++ contexts account for these three inapplicable changed files:
 
 | File | Inapplicable tools | Documentation |
-| --- | --- | --- |
+| - | - | - |
 | src/app/internal/platform/macos/macosbackground.mm | Cppcheck 2.22.0; IWYU 0.27 | Manual introduction line 2; Swift guide line 179 |
 | src/appshell/internal/platform/macos/macosappmenumodelhook.mm | Cppcheck 2.22.0; IWYU 0.27 | Same language limits |
 | src/framework/ui/view/platform/macos/macosmainwindowbridge.mm | Cppcheck 2.22.0; IWYU 0.27 | Same language limits |

@@ -1,3 +1,4 @@
+#!/bin/sh
 LINTMAX_FAILED="${HOME}/Library/Logs/mslite-release/FAILED"
 if ! (
   export LINTMAX_CPP_WORK="${HOME}/lintmax-cpp/.work"
@@ -10,7 +11,7 @@ if ! (
   export MSCORE_UNCRUSTIFY_REAL
   LINTMAX_FORMATTERS="${LINTMAX_CPP_WORK}/release-formatters"
   mkdir -p "${LINTMAX_FORMATTERS}" || exit 1
-  ln -sfn "${HERE}/tools/uncrustify-compat.py" "${LINTMAX_FORMATTERS}/uncrustify" || exit 1
+  ln -sfn "${HERE:?}/tools/uncrustify-compat.py" "${LINTMAX_FORMATTERS}/uncrustify" || exit 1
   PATH="${LINTMAX_FORMATTERS}:${PATH}"
   export PATH
   LINTMAX_BIN=$(uv tool dir --bin) || exit 1
@@ -34,19 +35,19 @@ if ! (
         exit 1
         ;;
     esac
-    printf '%s\n' "${LEAN} -DMUSE_ENABLE_UNIT_TESTS=ON ${lintmax_options}" | xargs cmake -S . -B "${lintmax_build}" -G Ninja \
+    printf '%s\n' "${LEAN?} -DMUSE_ENABLE_UNIT_TESTS=ON ${lintmax_options}" | xargs cmake -S . -B "${lintmax_build}" -G Ninja \
       "-DCMAKE_PROJECT_MuseScore_INCLUDE=${LINTMAX_CMAKE}" \
       -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
       -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_AUTOGEN_ORIGIN_DEPENDS=OFF -DMUSE_COMPILE_USE_UNITY=OFF \
-      -DMUE_COMPILE_MACOS_PRECOMPILED_DEPS_PATH="${DEPS}" \
+      -DMUE_COMPILE_MACOS_PRECOMPILED_DEPS_PATH="${DEPS:?}" \
       -DMUSE_APP_BUILD_MODE=release -DMUE_DOWNLOAD_SOUNDFONT=OFF \
       -DMUSE_MODULE_UPDATE=OFF || exit 1
   done
-  "${LINTMAX_BIN}/lintmax-cpp" check "${SRC}" --base "${HEAD_SHA}" --head lite --build "${SRC}/build.release" || exit 1
+  "${LINTMAX_BIN}/lintmax-cpp" check "${SRC:?}" --base "${HEAD_SHA:?}" --head lite --build "${SRC}/build.release" || exit 1
 ); then
   failed_dir=$(dirname -- "${LINTMAX_FAILED}")
   mkdir -p "${failed_dir}"
   now=$(date +%Y-%m-%dT%H:%M)
-  printf '%s %s at %s: lintmax-cpp failed\n' "${now}" "${BRANCH}" "${SHORT}" >> "${LINTMAX_FAILED}"
+  printf '%s %s at %s: lintmax-cpp failed\n' "${now}" "${BRANCH:?}" "${SHORT:?}" >> "${LINTMAX_FAILED}"
   exit 1
 fi

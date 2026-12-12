@@ -16,6 +16,7 @@ class Parallelism:
 def parallelism() -> Parallelism:
     cpus = os.cpu_count()
     if cpus is None or cpus < 1:
-        raise Failure('cannot determine the native CPU budget')
+        msg = "cannot determine the native CPU budget"
+        raise Failure(msg)
     stages = min(3, cpus)
     return Parallelism(stages, min(8, cpus // stages), min(8, cpus))

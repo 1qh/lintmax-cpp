@@ -3,12 +3,24 @@ from __future__ import annotations
 import ast
 import json
 import re
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .cache import (
+    context_directory,
+    context_identity,
+    file_digest,
+    input_digest,
+    locked,
+    read_result,
+    validate_inputs,
+    write_result,
+)
+from .dependencies import compiler_dependencies
 from .process import Failure
 from .process import compiler_run as run
 
@@ -21,6 +33,7 @@ if TYPE_CHECKING:
 class PreprocessPolicy:
     modeled_macros: frozenset[str]
     changed: frozenset[str]
+    fingerprint: Callable[[Path], tuple[str, bool]] = input_digest
 
 
 def canonical_path(directory: str, filename: str) -> Path:
@@ -159,3 +172,49 @@ def cppcheck_source(
         "file": str(source),
         "arguments": [entry["arguments"][0], *standards, "-c", str(source)],
     }
+
+
+def cached_source(
+    root: Path,
+    entry: dict[str, Any],
+    folder: Path,
+    canonical: Callable[[str, str], Path],
+    policy: PreprocessPolicy,
+) -> dict[str, Any]:
+    if "lintmax-cache" in entry:
+        dependencies = compiler_dependencies(entry, preprocess_arguments(entry["arguments"]))
+        fingerprints = {path: policy.fingerprint(Path(path)) for path in dependencies}
+        metadata = entry["lintmax-cache"]
+        entry = {
+            **entry,
+            "lintmax-cache": {
+                **metadata,
+                "identity": context_identity(
+                    {
+                        "context": metadata["identity"],
+                        "volatile": time.time_ns() if any(value[1] for value in fingerprints.values()) else None,
+                    },
+                    {path: value[0] for path, value in fingerprints.items()},
+                ),
+                "dependencies": dependencies,
+                "digests": {path: value[0] for path, value in fingerprints.items()},
+            },
+        }
+    cached = context_directory(entry, "preprocess", entry["arguments"][0], sorted(policy.modeled_macros))
+    if cached is None:
+        return cppcheck_source(root, entry, folder, canonical, policy=policy)
+    with locked(cached):
+        saved: dict[str, Any] | None = read_result(cached)
+        hit = saved is not None
+        if saved is None:
+            prepared = cppcheck_source(root, entry, cached, canonical, policy=policy)
+            validate_inputs(entry)
+            saved = {"entry": prepared, "source": file_digest(Path(prepared["file"]))}
+            write_result(cached, saved)
+        if file_digest(Path(saved["entry"]["file"])) != saved["source"]:
+            msg = f"corrupt cached preprocessing: {cached}"
+            raise Failure(msg)
+        folder.mkdir(exist_ok=True)
+        (folder / "sources.json").write_bytes((cached / "sources.json").read_bytes())
+        (folder / "cache.json").write_text(json.dumps({"hit": hit}))
+        return {**saved["entry"], "lintmax-cache": entry["lintmax-cache"]}

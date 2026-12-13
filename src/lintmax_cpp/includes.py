@@ -9,6 +9,7 @@ from glob import escape
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, Unpack
 
+from .cache import cache_entries, context_directory, file_digest, locked, read_result, validate_inputs, write_result
 from .engine import Finding
 from .parallel import parallelism
 from .process import Failure, require
@@ -30,13 +31,28 @@ def suggestions(entry: dict[str, Any], executable: str, headers: list[str]) -> d
     checks = [argument for header in headers for argument in ("-Xiwyu", f"--check_also=*/{escape(header)}")]
     arguments = compiler_args(entry)
     directory = Path(entry["directory"])
-    mapping = qt_mapping([entry["arguments"][0], *arguments], directory, executable)
+    mapping = qt_mapping(
+        [entry["arguments"][0], *arguments],
+        directory,
+        executable,
+        entry.get("lintmax-cache", {}).get("dependencies"),
+    )
+    mappings = {
+        argument: file_digest(Path(argument.split("=", 1)[1])) for argument in mapping if "--mapping_file=" in argument
+    }
+    cached = context_directory(entry, "IWYU", executable, [arguments, checks, mappings])
+    saved = read_result(cached)
+    if saved is not None:
+        return parse_reports(saved["output"], directory)
     result = run([executable, "-Xiwyu", "--error=1", *mapping, *checks, *arguments], directory)
     output = result.stdout + result.stderr
     if result.returncode not in {0, 1} or re.search(r"(?:fatal )?error:", output):
         msg = f"IWYU analysis blocked: {output}"
         raise Failure(msg)
-    return parse_reports(output, Path(entry["directory"]))
+    reports = parse_reports(output, directory)
+    validate_inputs(entry)
+    write_result(cached, {"output": output})
+    return reports
 
 
 def compiler_args(entry: dict[str, Any]) -> list[str]:
@@ -85,9 +101,55 @@ def context_reports(
     baseline: Path,
 ) -> tuple[dict[str, list[tuple[str, int, str]]], dict[str, list[tuple[str, int, str]]]] | Exception:
     try:
-        return compare_reports(scope, entry, executable, headers, baseline)
+        result = cached_reports(scope, entry, executable, headers, baseline)
     except (Failure, OSError, ValueError, KeyError, TypeError) as error:
         return error
+    else:
+        return result
+
+
+def restore_reports(payload: dict[str, Any], root: Path) -> dict[str, list[tuple[str, int, str]]]:
+    return {
+        str(root / name): [(str(kind), int(line), str(text)) for kind, line, text in items]
+        for name, items in payload.items()
+    }
+
+
+def cached_reports(
+    scope: Scope,
+    entry: dict[str, Any],
+    executable: str,
+    headers: list[str],
+    baseline: Path,
+) -> tuple[dict[str, list[tuple[str, int, str]]], dict[str, list[tuple[str, int, str]]]]:
+    arguments = [entry["arguments"][0], *compiler_args(entry)]
+    mapping = qt_mapping(
+        arguments,
+        Path(entry["directory"]),
+        executable,
+        entry.get("lintmax-cache", {}).get("dependencies"),
+    )
+    mappings = {
+        argument: file_digest(Path(argument.split("=", 1)[1])) for argument in mapping if "--mapping_file=" in argument
+    }
+    cached = context_directory(entry, "IWYU-verdict", executable, [headers, scope.base, mappings])
+    saved = read_result(cached)
+    entry["lintmax-hit-IWYU"] = saved is not None
+    if saved is not None:
+        return restore_reports(saved["report"], scope.root), restore_reports(saved["old"], baseline)
+    report, old = compare_reports(scope, entry, executable, headers, baseline)
+    write_result(
+        cached,
+        {"report": report, "old": {str(Path(name).relative_to(baseline)): items for name, items in old.items()}},
+    )
+    return report, old
+
+
+def prepare_baseline(scope: Scope, baseline: Path) -> None:
+    with locked(baseline.parent):
+        if not baseline.exists():
+            require(["git", "clone", "--quiet", "--shared", "--no-checkout", str(scope.root), str(baseline)], scope.root)
+            require(["git", "checkout", "--quiet", "--detach", str(scope.base)], baseline)
 
 
 def compare_reports(
@@ -106,6 +168,8 @@ def compare_reports(
         relative = None
     differential = {str(scope.root / name) for name, spans in scope.lines.items() if spans is not None and spans != []}
     compare = any(name in differential and any(kind == "add" for kind, _, _ in items) for name, items in report.items())
+    if scope.base is not None and compare and relative is not None:
+        prepare_baseline(scope, baseline)
     if scope.base is not None and compare and relative is not None and (baseline / relative).is_file():
         baseline_entry = dict(entry)
         baseline_entry["file"] = str(baseline / relative)
@@ -190,13 +254,11 @@ def includes(
     completed = options.get("completed")
     artifacts = options.get("artifacts")
     applicable = options.get("applicable")
+    entries = cache_entries(entries, fix=fix)
     findings = []
     headers = scope.files({".h", ".hh", ".hpp", ".hxx"})
     with tempfile.TemporaryDirectory(prefix="lintmax-iwyu-") as temporary:
         baseline = Path(temporary) / "base"
-        if scope.base is not None:
-            require(["git", "clone", "--quiet", "--shared", "--no-checkout", str(scope.root), str(baseline)], scope.root)
-            require(["git", "checkout", "--quiet", "--detach", scope.base], baseline)
         edits: dict[str, set[tuple[str, int, str]]] = {}
 
         def record(
@@ -216,6 +278,7 @@ def includes(
                     "completed": result is not None and not isinstance(result, Exception),
                     "error": str(result) if isinstance(result, Exception) else None,
                     "reports": result if not isinstance(result, Exception) else None,
+                    "cached": entry.get("lintmax-hit-IWYU", False),
                 }
                 (artifacts / f"context-{index}.json").write_text(json.dumps(payload, indent=2) + "\n")
             return result

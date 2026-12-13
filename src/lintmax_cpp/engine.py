@@ -11,23 +11,33 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+from subprocess import CompletedProcess
 from threading import Lock
-from typing import TYPE_CHECKING, Any, Required, TypedDict, Unpack
+from typing import Any, Required, TypedDict, Unpack
 
 import yaml
 from pygments.lexers import get_lexer_by_name
 from pygments.token import Comment
 
+from .cache import (
+    cache_entries,
+    context_directory,
+    digest,
+    executable_digest,
+    file_digest,
+    input_digest,
+    locked,
+    read_result,
+    validate_inputs,
+    write_result,
+)
 from .compilation import normalize_entry
 from .parallel import parallelism
-from .preprocess import PreprocessPolicy, canonical_path, cppcheck_models, cppcheck_source
+from .preprocess import PreprocessPolicy, cached_source, canonical_path, cppcheck_models
 from .process import Failure, require
 from .process import compiler_run as run
 from .scope import CPP, QML, Scope, run_exists
 from .toolchain import qml_categories, tool_version
-
-if TYPE_CHECKING:
-    from subprocess import CompletedProcess
 
 STYLE = json.dumps({
     "BasedOnStyle": "LLVM",
@@ -468,6 +478,22 @@ def diagnostic_entry(entry: dict[str, Any], standard: str) -> dict[str, Any]:
     return {**entry, "file": str(Path(entry["file"]).resolve()), "arguments": args}
 
 
+def cache_tidy(entry: dict[str, Any], exported: Path, result: CompletedProcess[str]) -> None:
+    metadata = json.loads((exported.parent / "cache.json").read_text())
+    if metadata["hit"] or metadata["directory"] is None:
+        return
+    validate_inputs(entry)
+    write_result(
+        Path(metadata["directory"]),
+        {
+            "returncode": result.returncode,
+            "stdout": result.stdout,
+            "stderr": result.stderr,
+            "fixes": exported.read_text(encoding="utf-8") if exported.exists() else None,
+        },
+    )
+
+
 def tidy_execute(
     job: tuple[int, dict[str, Any]],
     tools: dict[str, str],
@@ -479,9 +505,28 @@ def tidy_execute(
     unit = folder / f"tidy-unit-{index}"
     exported = unit / "fixes.yaml"
     unit.mkdir(exist_ok=True)
-    (unit / "compile_commands.json").write_text(json.dumps([entry]))
+    (unit / "compile_commands.json").write_text(
+        json.dumps([{key: value for key, value in entry.items() if not key.startswith("lintmax-")}]),
+    )
     exported.unlink(missing_ok=True)
+    dependencies = entry.get("lintmax-cache", {}).get("dependencies")
+    if dependencies is not None:
+        line_filter = [
+            item
+            for item in line_filter
+            if str(Path(entry["directory"]) / item["name"]) in dependencies
+            or any(path.endswith("/" + item["name"]) for path in dependencies)
+        ]
     config = tidy_config(tools["clang-tidy"], language)
+    cached = context_directory(entry, "clang-tidy", tools["clang-tidy"], [config, line_filter])
+    saved = read_result(cached)
+    if saved is not None:
+        if saved["fixes"] is not None:
+            exported.write_text(saved["fixes"])
+        result = CompletedProcess[str](entry["arguments"], saved["returncode"], saved["stdout"], saved["stderr"])
+        (unit / "cache.json").write_text(json.dumps({"hit": True}))
+        (unit / "output.log").write_text(result.stdout + result.stderr)
+        return entry, exported, result
     result = run(
         [
             tools["clang-tidy"],
@@ -496,6 +541,7 @@ def tidy_execute(
         Path(entry["directory"]),
     )
     (unit / "output.log").write_text(result.stdout + result.stderr)
+    (unit / "cache.json").write_text(json.dumps({"hit": False, "directory": str(cached) if cached is not None else None}))
     return entry, exported, result
 
 
@@ -666,13 +712,17 @@ def tidy(
         spans = scope.lines[name]
         line_filter.append({"name": name, "lines": spans if spans is not None else [[1, 2147483647]]})
     analysis = TidyAnalysis(scope, fix)
+    entries = cache_entries(entries, fix=fix)
     with ThreadPoolExecutor(max_workers=parallelism().contexts) as workers:
         results = workers.map(
             lambda job: tidy_unit(job, tools, folder, line_filter, languages[job[0]] if languages is not None else "c++"),
             enumerate(entries),
         )
         for index, (entry, exported, result) in enumerate(results):
-            if analysis.consume(entry, exported, result) and completed is not None:
+            judged = analysis.consume(entry, exported, result)
+            if judged and isinstance(result, CompletedProcess):
+                cache_tidy(entry, exported, result)
+            if judged and completed is not None:
                 completed.add(index)
     return analysis.apply()
 
@@ -705,7 +755,54 @@ def cppcheck_entry(entry: dict[str, Any]) -> dict[str, Any]:
     return {**entry, "arguments": arguments}
 
 
+def cache_cppcheck(folder: Path, result: CompletedProcess[str]) -> None:
+    path = folder / "cppcheck-cache.json"
+    if not path.exists():
+        return
+    metadata = json.loads(path.read_text())
+    if not metadata["hit"]:
+        write_result(
+            Path(metadata["directory"]),
+            {
+                "returncode": result.returncode,
+                "stdout": result.stdout,
+                "stderr": result.stderr,
+            },
+        )
+
+
 def cppcheck_run(
+    entries: list[dict[str, Any]],
+    tools: dict[str, str],
+    folder: Path,
+) -> CompletedProcess[str]:
+    note = folder / "cppcheck-cache.json"
+    note.unlink(missing_ok=True)
+    if entries and all("lintmax-cache" in entry for entry in entries):
+        root = Path(entries[0]["lintmax-cache"]["root"])
+        models = Path(tools["cppcheck"]).resolve().parents[1] / "share/cppcheck/cfg"
+        identity = digest({
+            "binary": executable_digest(tools["cppcheck"]),
+            "models": {str(path): file_digest(path) for path in sorted(models.glob("*.cfg"))},
+        })
+        program = root / "cppcheck-program" / identity
+        program.mkdir(parents=True, exist_ok=True)
+        report = program / digest(entries)
+        report.mkdir(exist_ok=True)
+        with locked(program):
+            saved = read_result(report)
+            if saved is None:
+                result = cppcheck_execute(entries, tools, program)
+            else:
+                result = CompletedProcess[str]([tools["cppcheck"]], saved["returncode"], saved["stdout"], saved["stderr"])
+            (folder / "cppcheck.stdout.log").write_text(result.stdout)
+            (folder / "cppcheck.stderr.xml").write_text(result.stderr)
+            note.write_text(json.dumps({"hit": saved is not None, "directory": str(report)}))
+            return result
+    return cppcheck_execute(entries, tools, folder)
+
+
+def cppcheck_execute(
     entries: list[dict[str, Any]],
     tools: dict[str, str],
     folder: Path,
@@ -876,6 +973,8 @@ def cppcheck_batch(
                 + ", ".join(entry["file"] for index, entry in enumerate(entries) if index not in attempted),
             ),
         )
+    elif not attributed and attributable:
+        cache_cppcheck(folder, result)
     return list(dict.fromkeys(findings))
 
 
@@ -891,6 +990,18 @@ def cppcheck_prepare(
     changed = frozenset(str((scope.root / name).resolve()) for name in scope.files(CPP))
     paths = lru_cache(maxsize=None)(canonical_path)
     path_lock = Lock()
+    fingerprints: dict[str, tuple[str, bool]] = {
+        path: (value, False)
+        for entry in entries
+        for path, value in entry.get("lintmax-cache", {}).get("digests", {}).items()
+    }
+
+    def fingerprint(path: Path) -> tuple[str, bool]:
+        with path_lock:
+            name = str(path)
+            if name not in fingerprints:
+                fingerprints[name] = input_digest(path)
+            return fingerprints[name]
 
     def canonical(directory: str, filename: str) -> Path:
         with path_lock:
@@ -899,12 +1010,12 @@ def cppcheck_prepare(
     def prepare(job: tuple[int, dict[str, Any]]) -> tuple[int, dict[str, Any] | Failure]:
         index, entry = job
         try:
-            source = cppcheck_source(
+            source = cached_source(
                 scope.root,
                 entry,
                 folder / f"cppcheck-source-{index}",
                 canonical,
-                policy=PreprocessPolicy(modeled_macros, changed),
+                PreprocessPolicy(modeled_macros, changed, fingerprint),
             )
         except (Failure, OSError, ValueError, KeyError, TypeError) as error:
             return index, Failure(str(error))

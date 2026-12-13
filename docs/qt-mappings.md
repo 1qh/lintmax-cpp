@@ -24,7 +24,7 @@ Direct public ownership takes precedence because an incidental transitive includ
 Private API directories remain excluded from public ownership inference.
 The generator reads derived wrapper inputs; no hand-written mapping table or project mapping enters analysis.
 
-Cache identity includes Qt version, installation path, generator contents, and adapter contents.
+Cache identity includes Qt version, installation path, generator contents, adapter contents, and derived wrapper inputs.
 Atomic publication prevents concurrent readers seeing partial scripts or mappings.
 All generated inputs and caches remain beneath the gate's artifact root.
 

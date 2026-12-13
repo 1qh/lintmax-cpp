@@ -22,7 +22,13 @@ class ParallelMutationTests(unittest.TestCase):
         artifacts = Path(tempfile.mkdtemp(prefix="resource-controls-", dir=WORK))
         native = ("test_engines.py", "test_real_native_concurrency_uses_shared_budget")
         cases = {
-            "contexts": ("parallel.py", "min(8, cpus // stages)", "8", native, "native worker budget exceeded"),
+            "contexts": (
+                "parallel.py",
+                "Parallelism(1, idle, idle)",
+                "Parallelism(1, 8, idle)",
+                native,
+                "native worker budget exceeded",
+            ),
             "stages": (
                 "gate.py",
                 "max_workers=parallelism().stages",
@@ -33,8 +39,8 @@ class ParallelMutationTests(unittest.TestCase):
             "scanner": ("dependencies.py", "str(parallelism().scanner)", "'8'", native, "scanner worker budget exceeded"),
             "missing": (
                 "parallel.py",
-                "raise Failure(msg)",
-                "cpus = 1",
+                'msg = "cannot determine the native CPU budget"\n        raise Failure(msg)',
+                'msg = "cannot determine the native CPU budget"\n        cpus = 1',
                 ("test_parallel.py", "test_missing_cpu_budget_fails"),
                 "DID NOT RAISE",
             ),

@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 import tempfile
+import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, Unpack
 
+from .cache import cache_root, context_identity, executable_digest, input_digest
 from .dependencies import affected
 from .engine import (
     TOOL_LANGUAGE_DOCS,
@@ -27,6 +29,7 @@ from .engine import (
 from .includes import includes
 from .parallel import parallelism
 from .process import WORK, Failure
+from .qt import generated_mapping
 from .scope import CPP, QML, Scope, discover, source_state
 
 if TYPE_CHECKING:
@@ -134,9 +137,43 @@ class Analysis:
         self.entries, _covered = affected(self.scope, diagnostic_entries, self.tools, self.artifacts)
         self.dependency_rows = json.loads((self.artifacts / "dependency-coverage.json").read_text())
         self.languages = [row["language"] for row in self.dependency_rows]
+        self.prepare_cache()
         self.applicable["clang-tidy"] = set(range(len(self.entries)))
         self.resolve_capabilities()
         self.native_coverage()
+
+    def prepare_cache(self) -> None:
+        generated_mapping.cache_clear()
+        root = cache_root(self.scope.root)
+        paths = {
+            path: input_digest(Path(path))
+            for path in {dependency for row in self.dependency_rows for dependency in row["dependencies"]}
+        }
+        for entry, row in zip(self.entries, self.dependency_rows, strict=True):
+            identity = context_identity(
+                {
+                    **entry,
+                    "scope": {
+                        name: spans
+                        for name, spans in self.scope.lines.items()
+                        if str(self.scope.root / name) in row["dependencies"]
+                    },
+                    "base": self.scope.base,
+                    "compiler": executable_digest(entry["arguments"][0], Path(entry["directory"])),
+                    "resolved-command": row["command"],
+                    "volatile": time.time_ns()
+                    if any(paths[path][1] for path in row["dependencies"])
+                    or any(token in str(entry["arguments"]) for token in ("__DATE__", "__TIME__", "__TIMESTAMP__"))
+                    else None,
+                },
+                {path: paths[path][0] for path in row["dependencies"]},
+            )
+            entry["lintmax-cache"] = {
+                "identity": identity,
+                "root": str(root),
+                "dependencies": row["dependencies"],
+                "digests": {path: paths[path][0] for path in row["dependencies"]},
+            }
 
     def resolve_capabilities(self) -> None:
         for name, binary in (("cppcheck", "cppcheck"), ("IWYU", "include-what-you-use")):
@@ -272,6 +309,22 @@ class Analysis:
             )
         ]
         row["completed_contexts"] = sorted(self.completed[name])
+        cached = set()
+        for index in self.completed[name]:
+            path = (
+                self.artifacts / "IWYU" / f"context-{index}.json"
+                if name == "IWYU"
+                else self.artifacts
+                / (f"tidy-unit-{index}" if name == "clang-tidy" else f"cppcheck-source-{index}")
+                / "cache.json"
+            )
+            if path.is_file():
+                payload = json.loads(path.read_text())
+                if payload.get("cached" if name == "IWYU" else "hit"):
+                    cached.add(index)
+        row["cached_context_indices"] = sorted(cached)
+        row["cached_context_count"] = len(cached)
+        row["executed_context_count"] = len(self.completed[name] - cached)
         if len(row["judged"]) != len(row["eligible"]) and not row["failures"]:
             finding = failure(
                 name,

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import sys
@@ -9,6 +8,7 @@ from functools import cache
 from pathlib import Path
 from threading import RLock
 
+from .cache import digest, file_digest
 from .process import WORK, Failure, compiler_run, require
 from .toolchain import fetch, tool_version
 
@@ -94,14 +94,17 @@ def qt_generator(executable: str) -> Path:
 def generated_mapping(core: Path, executable: str, version: str) -> Path:
     with MAPPING_LOCK:
         script = qt_generator(executable)
-        identity = hashlib.sha256(str(core).encode() + script.read_bytes() + Path(__file__).read_bytes()).hexdigest()
-        directory = WORK / "cache" / "qt" / version / identity
-        mapping = directory / "qt.imp"
-        if not mapping.exists():
-            directory.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix="qt-mapgen-") as temporary:
-                headers = Path(temporary)
-                generator_input(qt_modules(core), headers)
+        with tempfile.TemporaryDirectory(prefix="qt-mapgen-") as temporary:
+            headers = Path(temporary)
+            generator_input(qt_modules(core), headers)
+            inputs = {
+                str(path.relative_to(headers)): file_digest(path) for path in sorted(headers.rglob("*")) if path.is_file()
+            }
+            identity = digest([str(core), file_digest(script), file_digest(Path(__file__)), inputs])
+            directory = WORK / "cache" / "qt" / version / identity
+            mapping = directory / "qt.imp"
+            if not mapping.exists():
+                directory.mkdir(parents=True, exist_ok=True)
                 output = require([sys.executable, str(script), str(headers)], directory)
                 payload = json.loads("\n".join(line for line in output.splitlines() if not line.startswith("#")))
                 if not isinstance(payload, list) or not payload:
@@ -111,19 +114,15 @@ def generated_mapping(core: Path, executable: str, version: str) -> Path:
         return mapping
 
 
-def qt_mapping(arguments: list[str], directory: Path, executable: str) -> list[str]:
-    with tempfile.TemporaryDirectory(prefix="qt-discovery-") as temporary:
-        output = Path(temporary) / "preprocessed.cpp"
-        result = compiler_run([*arguments, "-E", "-o", str(output)], directory)
-        if result.returncode:
-            msg = f"Qt include discovery failed: {result.stderr}"
-            raise Failure(msg)
-        with output.open(encoding="utf-8") as lines:
-            cores = {
-                (directory / match[1]).resolve()
-                for line in lines
-                if (match := re.match(r'^# \d+ "(.+/(?:QtCore/|QtCore\.framework/(?:Versions/[^/]+/)?Headers/))', line))
-            }
+def qt_mapping(arguments: list[str], directory: Path, executable: str, dependencies: list[str] | None = None) -> list[str]:
+    if dependencies is not None:
+        cores = {
+            Path(match[1])
+            for path in dependencies
+            if (match := re.match(r"(.+/(?:QtCore/|QtCore\.framework/(?:Versions/[^/]+/)?Headers/))", path))
+        }
+    else:
+        cores = discover_cores(arguments, directory)
     if not cores:
         return []
     if len(cores) != 1:
@@ -137,3 +136,18 @@ def qt_mapping(arguments: list[str], directory: Path, executable: str) -> list[s
         raise Failure(msg)
     mapping = generated_mapping(core, executable, version[1])
     return ["-Xiwyu", f"--mapping_file={mapping}"]
+
+
+def discover_cores(arguments: list[str], directory: Path) -> set[Path]:
+    with tempfile.TemporaryDirectory(prefix="qt-discovery-") as temporary:
+        output = Path(temporary) / "preprocessed.cpp"
+        result = compiler_run([*arguments, "-E", "-o", str(output)], directory)
+        if result.returncode:
+            msg = f"Qt include discovery failed: {result.stderr}"
+            raise Failure(msg)
+        with output.open(encoding="utf-8") as lines:
+            return {
+                (directory / match[1]).resolve()
+                for line in lines
+                if (match := re.match(r'^# \d+ "(.+/(?:QtCore/|QtCore\.framework/(?:Versions/[^/]+/)?Headers/))', line))
+            }

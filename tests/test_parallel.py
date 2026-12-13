@@ -15,15 +15,29 @@ from lintmax_cpp.process import Failure
 class ParallelTests(unittest.TestCase):
     def test_combined_native_budget(self) -> None:
         for cpus in (1, 2, 3, 4, 8, 10, 16, 24, 128):
-            with self.subTest(cpus=cpus), patch("lintmax_cpp.parallel.os.cpu_count", return_value=cpus):
+            with (
+                self.subTest(cpus=cpus),
+                patch("lintmax_cpp.parallel.os.cpu_count", return_value=cpus),
+                patch("lintmax_cpp.parallel.psutil.cpu_percent", return_value=0),
+            ):
                 budget = parallelism()
                 assert budget.stages >= 1
-                assert budget.stages <= 3
+                assert budget.stages == 1
                 assert budget.contexts >= 1
-                assert budget.contexts <= 8
+                assert budget.contexts == max(1, cpus - 1)
                 assert budget.stages * budget.contexts <= cpus
                 assert budget.scanner >= 1
-                assert budget.scanner <= min(8, cpus)
+                assert budget.scanner == max(1, cpus - 1)
+
+    @staticmethod
+    def test_busy_cores_reduce_admission() -> None:
+        with (
+            patch("lintmax_cpp.parallel.os.cpu_count", return_value=10),
+            patch("lintmax_cpp.parallel.psutil.cpu_percent", return_value=20),
+        ):
+            budget = parallelism()
+            assert budget.contexts == 7
+            assert budget.scanner == 7
 
     def test_missing_cpu_budget_fails(self) -> None:
         for cpus in (None, 0, -1):

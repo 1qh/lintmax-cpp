@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import re
+import shlex
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -9,6 +11,31 @@ from .parallel import parallelism
 from .process import Failure
 from .process import compiler_require as require
 from .scope import CPP, Scope
+
+
+def compiler_dependencies(entry: dict[str, Any], arguments: list[str]) -> list[str]:
+    output = require([arguments[0], "-M", "-MT", "lintmax", "-MF", "-", *arguments[3:]], Path(entry["directory"]))
+    if not output.startswith("lintmax:"):
+        msg = f"invalid compiler dependency report: {entry['file']}"
+        raise Failure(msg)
+    text = output[len("lintmax:") :].replace("\\\n", "").replace("$$", "$")
+    text = re.sub(r"\\(?=[^\s#$\\])", r"\\\\", text)
+    lexer = shlex.shlex(text, posix=True)
+    vars(lexer).update(whitespace_split=True, commenters="", quotes="")
+    paths = {str((Path(entry["directory"]) / path).resolve()) for path in lexer}
+    for argument in [entry["file"], *entry["arguments"]]:
+        if "\\" not in argument:
+            continue
+        original = (Path(entry["directory"]) / argument).resolve()
+        normalized = str(original).replace("\\", "/")
+        if original.is_file() and normalized in paths:
+            paths.add(str(original))
+            if not Path(normalized).is_file():
+                paths.discard(normalized)
+    if str(Path(entry["file"]).resolve()) not in paths:
+        msg = f"compiler dependency report omitted source: {entry['file']}"
+        raise Failure(msg)
+    return sorted(paths)
 
 
 def command_language(command: dict[str, Any]) -> str:
@@ -84,6 +111,8 @@ def affected(
                 "file": entry["file"],
                 "judged": sorted(matched),
                 "language": command_language(commands[0]),
+                "dependencies": sorted(dependencies),
+                "command": commands[0]["command-line"],
             })
     (folder / "dependency-coverage.json").write_text(json.dumps(inventory, indent=2) + "\n")
     statistics = canonical.cache_info()

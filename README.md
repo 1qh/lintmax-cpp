@@ -33,7 +33,8 @@ Missing tools, failed refreshes, stale registry packages, invalid reports, and i
 
 Successful gates print exactly `ok` and exit 0. Failure prints findings to stderr and exits 1.
 Argument errors exit 2. Introspection prints requested data.
-No success cache. Gate reports, temporary files, and refresh stamps live under `.work/` in a source checkout.
+Native verdicts use a [content cache](docs/cache.md) beneath each project's gitignored `.work/lintmax-cpp/cache/`.
+Gate reports, temporary files, and refresh stamps live under `.work/` in a source checkout.
 Installed gates use `.work/` beneath the invocation directory.
 `LINTMAX_CPP_WORK` selects an absolute artifact root; release wiring selects `~/lintmax-cpp/.work/`.
 Child temporary directories inherit that root. Package managers retain their installation directories.
@@ -125,8 +126,8 @@ Diagnostic copies preserve build inputs while raising warnings and the C++ stand
 The packaged MuseScore CMake hook supplies inactive sources and an orphan header through their real owning targets.
 Tool execution failures remain failures even when another stage cannot run.
 IWYU attempts every context with bounded concurrency; one failure cannot hide later contexts.
-Native stages share a CPU budget; their combined context workers never exceed online CPUs.
-The dependency scanner runs before those stages and uses at most eight CPUs.
+Native stages run in sequence; each pool uses measured idle capacity with one core reserved.
+The dependency scanner uses that same idle-core policy before native analysis.
 Missing CPU metadata fails the gate. [Resource guards](docs/resources.md) cover every native worker site.
 Upstream style runs first. Unit and visual tests remain mandatory release gates outside this static gate.
 Upstream style owns layout on exactly the files it judges, including touched files without surviving changed lines.

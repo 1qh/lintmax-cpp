@@ -46,7 +46,7 @@ from lintmax_cpp.engine import (
 from lintmax_cpp.engine import run as engine_run
 from lintmax_cpp.gate import analyze, attempt, gate
 from lintmax_cpp.includes import includes
-from lintmax_cpp.preprocess import cppcheck_source
+from lintmax_cpp.preprocess import cached_source
 from lintmax_cpp.process import Failure, require
 from lintmax_cpp.scope import Scope, discover, source_state
 from lintmax_cpp.toolchain import ensure_latest, qml_categories, tool_version
@@ -139,6 +139,7 @@ class FormattingTests(_EngineFixture):
         sys.stdout.flush()
 
     def _assert_native_budget(self, cpus: int) -> None:
+        shutil.rmtree(self.root / ".work/lintmax-cpp/cache", ignore_errors=True)
         pools = {"stages": [], "contexts": []}
         scanner = []
         cppcheck_jobs = []
@@ -654,7 +655,7 @@ class CppcheckTests(_EngineFixture):
             *arguments: object,
             **keywords: object,
         ) -> dict[str, Any]:
-            result = cast("Callable[..., dict[str, Any]]", cppcheck_source)(root, entry, folder, *arguments, **keywords)
+            result = cast("Callable[..., dict[str, Any]]", cached_source)(root, entry, folder, *arguments, **keywords)
             path = folder / "sources.json"
             manifest = json.loads(path.read_text())
             manifest["retained"].remove(str(header))
@@ -662,7 +663,7 @@ class CppcheckTests(_EngineFixture):
             return result
 
         coverage = {}
-        with patch("lintmax_cpp.engine.cppcheck_source", side_effect=omit):
+        with patch("lintmax_cpp.engine.cached_source", side_effect=omit):
             findings, counts = gate(self.root, None, None, self.build, self.tools, fix=False, coverage=coverage)
         assert counts["cppcheck"] is None, str(findings)
         assert coverage["cppcheck"]["judged_count"] == 1

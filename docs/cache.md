@@ -1,0 +1,42 @@
+# Native cache
+
+Each project owns `.work/lintmax-cpp/cache/`; its local `.gitignore` ignores every cache artifact.
+Tracked inputs and conflicting ignore files block cache creation because check must preserve project source.
+Clang's dependency scan still resolves every compilation context before lookup because include resolution can change without edits to existing files.
+Each distinct resolved source or header receives one content hash per analysis, including system and forced includes.
+Compilation commands, compiler binaries, sanitized environment, scoped lines, upstream base, and gate implementation enter each context identity.
+The scanner's resolved command captures expanded response-file options.
+Time-dependent macros prevent reuse because unchanged files can produce different compiler input.
+Tool binary contents identify versions; tool settings and generated mappings enter tool-specific keys.
+Changed contexts receive new keys; unchanged contexts retain their verdicts, including findings.
+Fix actions bypass semantic verdict reuse because they can change subsequent inputs.
+Missing tools, missing inputs, invalid cache data, and incomplete analysis fail closed.
+Inputs receive a second content check before publication because edits during native execution must never poison cached verdicts.
+
+Clang-tidy caches native output and exported diagnostics; scope filtering and coverage checks still consume every restored report.
+IWYU caches current and baseline reports; generated Qt mappings remain part of its identity.
+Dependency inventories identify Qt without repeating compiler preprocessing.
+Qt mapping identity includes derived generator inputs because installed headers can change within one Qt version.
+
+Cppcheck caches compiler preprocessing and retains its native hash cache through `--cppcheck-build-dir`.
+Its compilation compiler also resolves dependencies before lookup because its predefined macros can differ from managed LLVM's macros.
+Fresh dependency probes resolve inputs; they do not count as analyzer executions.
+Every changed context receives a new preprocessed source path; unchanged sources retain their paths and native cached analysis.
+The full context list still enters whole-program analysis when any context changes; cached contexts remain available for cross-context checks.
+The complete XML report receives an aggregate key over all contexts, tool binary, and shipped model contents.
+An unchanged run restores that report without launching Cppcheck.
+Native cache publication uses atomic replacement; shared Cppcheck and preprocessing data use locks with a 1200-second deadline.
+
+Coverage retains completed and judged counts across cache hits.
+`cached_context_count`, `cached_context_indices`, and `executed_context_count` distinguish reused verdicts from changed context inputs.
+Cppcheck's executed count tracks preprocessing misses; its full-program link can run while other contexts use native cached analysis.
+Per-context artifacts record cache hits; native stdout, XML, and dependency manifests remain available.
+
+Owner: `src/lintmax_cpp/cache.py`; adapters: `engine.py`, `includes.py`, `preprocess.py`, and `gate.py`.
+Controls: `tests/test_cache.py`.
+Three contexts include two headers; a planted null dereference in the shared header invalidates exactly two contexts for each native tool.
+The unchanged run executes zero contexts and restores the same findings.
+Copy restoration recovers the original cache entries.
+Cppcheck's native analysis data changes for exactly those two contexts; the unrelated context's data retains its modification time.
+The stale-cache mutation replaces dependency content hashes with path names; the exact invalidation assertion must fail.
+Identity, dependency-path, and tracked-input controls also require planted source defects to fail before copy restoration passes.

@@ -13,6 +13,7 @@ from .engine import Finding
 from .parallel import parallelism
 from .process import Failure, require
 from .process import compiler_run as run
+from .qt import qt_mapping
 
 if TYPE_CHECKING:
     from .scope import Scope
@@ -27,7 +28,10 @@ class IncludeOptions(TypedDict):
 
 def suggestions(entry: dict[str, Any], executable: str, headers: list[str]) -> dict[str, list[tuple[str, int, str]]]:
     checks = [argument for header in headers for argument in ("-Xiwyu", f"--check_also=*/{escape(header)}")]
-    result = run([executable, "-Xiwyu", "--error=1", *checks, *compiler_args(entry)], Path(entry["directory"]))
+    arguments = compiler_args(entry)
+    directory = Path(entry["directory"])
+    mapping = qt_mapping([entry["arguments"][0], *arguments], directory, executable)
+    result = run([executable, "-Xiwyu", "--error=1", *mapping, *checks, *arguments], directory)
     output = result.stdout + result.stderr
     if result.returncode not in {0, 1} or re.search(r"(?:fatal )?error:", output):
         msg = f"IWYU analysis blocked: {output}"

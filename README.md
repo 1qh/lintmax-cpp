@@ -84,6 +84,7 @@ QML syntax errors block analysis even outside changed lines.
 | qmlformat | Ignore project settings; normalize with Qt's parser; compare changes against scope; upstream-owned layout yields. |
 
 Configure the fork itself to produce `compile_commands.json`; synthetic databases are rejected without CMake configure evidence.
+IWYU uses [generated Qt mappings](docs/qt-mappings.md) from each compilation context's Qt headers, cached by Qt version and generator identity.
 Compilation entries follow [Clang's database specification](https://clang.llvm.org/docs/JSONCompilationDatabase.html#format).
 Both command strings and argument arrays work; relative working directories start at the database directory.
 Symlink paths retain their spelling; optional output fields survive normalization.

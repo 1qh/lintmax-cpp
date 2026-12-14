@@ -137,7 +137,7 @@ def scanner_entries(entries: list[dict[str, Any]], tools: dict[str, str]) -> lis
     for entry in entries:
         driver = "clang" if Path(entry["file"]).suffix in {".c", ".m"} else "clang++"
         scans.append({
-            **entry,
+            **{key: value for key, value in entry.items() if not key.startswith("lintmax-")},
             "arguments": [tools[driver], *[arg for arg in entry["arguments"][1:] if not arg.startswith("-W")]],
         })
     return scans

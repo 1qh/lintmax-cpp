@@ -4,12 +4,24 @@ import json
 import operator
 import re
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from glob import escape
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, Unpack
 
-from .cache import cache_entries, context_directory, file_digest, locked, read_result, validate_inputs, write_result
+from .cache import (
+    cache_entries,
+    context_directory,
+    context_identity,
+    file_digest,
+    input_digest,
+    locked,
+    read_result,
+    validate_inputs,
+    write_result,
+)
+from .dependencies import compiler_dependencies
 from .engine import Finding
 from .parallel import parallelism
 from .process import Failure, require
@@ -28,6 +40,7 @@ class IncludeOptions(TypedDict):
 
 
 def suggestions(entry: dict[str, Any], executable: str, headers: list[str]) -> dict[str, list[tuple[str, int, str]]]:
+    entry = include_entry(entry)
     checks = [argument for header in headers for argument in ("-Xiwyu", f"--check_also=*/{escape(header)}")]
     arguments = compiler_args(entry)
     directory = Path(entry["directory"])
@@ -58,14 +71,43 @@ def suggestions(entry: dict[str, Any], executable: str, headers: list[str]) -> d
 def compiler_args(entry: dict[str, Any]) -> list[str]:
     args: list[str] = []
     skip = False
-    for arg in entry["arguments"][1:]:
+    for arg in entry.get("lintmax-iwyu-arguments", entry["arguments"])[1:]:
         if skip:
             skip = False
         elif arg in {"-o", "-MF", "-MT", "-MQ"}:
             skip = True
-        elif arg not in {"-c", "-MD", "-MMD", "-Weverything", "-Werror"}:
+        elif arg not in {"-c", "-MD", "-MMD"}:
             args.append(arg)
     return args
+
+
+def include_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    if entry.get("lintmax-iwyu-prepared"):
+        return entry
+    entry = {
+        **entry,
+        "arguments": entry.get("lintmax-iwyu-arguments", entry["arguments"]),
+        "lintmax-iwyu-prepared": True,
+    }
+    if "lintmax-cache" in entry:
+        arguments = [entry["arguments"][0], "-E", "-fdirectives-only", *compiler_args(entry)]
+        dependencies = compiler_dependencies(entry, arguments)
+        fingerprints = {path: input_digest(Path(path)) for path in dependencies}
+        metadata = entry["lintmax-cache"]
+        entry["lintmax-cache"] = {
+            **metadata,
+            "identity": context_identity(
+                {
+                    "context": metadata["identity"],
+                    "arguments": arguments,
+                    "volatile": time.time_ns() if any(value[1] for value in fingerprints.values()) else None,
+                },
+                {path: value[0] for path, value in fingerprints.items()},
+            ),
+            "dependencies": dependencies,
+            "digests": {path: value[0] for path, value in fingerprints.items()},
+        }
+    return entry
 
 
 def parse_reports(output: str, directory: Path) -> dict[str, list[tuple[str, int, str]]]:
@@ -122,6 +164,8 @@ def cached_reports(
     headers: list[str],
     baseline: Path,
 ) -> tuple[dict[str, list[tuple[str, int, str]]], dict[str, list[tuple[str, int, str]]]]:
+    caller = entry
+    entry = include_entry(entry)
     arguments = [entry["arguments"][0], *compiler_args(entry)]
     mapping = qt_mapping(
         arguments,
@@ -135,6 +179,7 @@ def cached_reports(
     cached = context_directory(entry, "IWYU-verdict", executable, [headers, scope.base, mappings])
     saved = read_result(cached)
     entry["lintmax-hit-IWYU"] = saved is not None
+    caller["lintmax-hit-IWYU"] = saved is not None
     if saved is not None:
         return restore_reports(saved["report"], scope.root), restore_reports(saved["old"], baseline)
     report, old = compare_reports(scope, entry, executable, headers, baseline)
@@ -172,11 +217,14 @@ def compare_reports(
         prepare_baseline(scope, baseline)
     if scope.base is not None and compare and relative is not None and (baseline / relative).is_file():
         baseline_entry = dict(entry)
+        baseline_entry.pop("lintmax-cache", None)
         baseline_entry["file"] = str(baseline / relative)
-        baseline_entry["arguments"] = [baseline_arg(arg, scope.root, baseline) for arg in entry["arguments"]]
-        baseline_entry["arguments"] = [
-            str(baseline / relative) if arg == str(original) else arg for arg in baseline_entry["arguments"]
-        ]
+        for key in ("arguments", "lintmax-iwyu-arguments"):
+            if key in entry:
+                baseline_entry[key] = [
+                    str(baseline / relative) if arg == str(original) else baseline_arg(arg, scope.root, baseline)
+                    for arg in entry[key]
+                ]
         baseline_entry["directory"] = str(baseline) if Path(entry["directory"]) == scope.root else entry["directory"]
         old = suggestions(baseline_entry, executable, [name for name in headers if (baseline / name).is_file()])
     return report, old

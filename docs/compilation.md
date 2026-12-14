@@ -1,6 +1,6 @@
 # Compilation inputs
 
-Candidate: 0.1.17. Scope: compilation entries, compiler arguments, repository fixtures.
+Candidate: 0.1.20. Scope: compilation entries, compiler arguments, repository fixtures.
 
 ## Entry contract
 
@@ -29,6 +29,20 @@ They also discard `CCC_OVERRIDE_OPTIONS`, which can change arguments outside the
 Diagnostic entries disable implicit Clang driver configuration; explicit compilation arguments remain authoritative.
 Builtin and SDK headers retain normal compiler discovery.
 No explicit include path is deleted to conceal dependency conflicts.
+
+IWYU retains the compilation entry's language standard, warning flags, and diagnostic options because include analysis requires the project's accepted language.
+The diagnostic adapter stores those arguments before applying strict compiler settings; explicit precompiled headers become their existing textual includes.
+Both current and baseline IWYU runs use those stored arguments; baseline path mapping covers each argument list.
+Project warning errors remain errors, and semantic errors still block IWYU completion.
+
+Clang-tidy and compiler diagnostics retain the newest accepted standard and strict warnings.
+Mixed-enum bitwise operations accepted under GNU C++17 become ill-formed under C++26, independently of `-Werror`.
+[Clang implements that language change](https://lists.llvm.org/pipermail/cfe-commits/Week-of-Mon-20231127/522115.html) through P2864R2.
+Controls: `tests/test_iwyu_diagnostics.py`; mutations cover standard selection, warning preservation, baseline mapping, and dependency hashes.
+
+Native compilation databases omit internal `lintmax-` fields because Clang's database reader rejects nested metadata.
+Both scanner and clang-tidy database writers enforce that boundary; in-memory entries retain original IWYU arguments and cache data.
+The scanner control plants nested metadata, runs the real engine, and rejects a mutation that leaks those fields.
 
 The retained `recentfilescontroller.cpp` entry explicitly contains `-isystem /opt/homebrew/include` before diagnostic rewriting.
 Its single-entry dependency scan fails through competing Qt include trees.

@@ -80,7 +80,7 @@ QML syntax errors block analysis even outside changed lines.
 | clang-tidy | Wildcard quality checks, gate-owned codebase policy exclusions and version-bound Objective-C++ exception, `WarningsAsErrors: '*'`, all headers, system headers; changed-line filter. |
 | Compiler diagnostics | `-Weverything -Werror`; remove project warning suppressions; newest standard accepted by fork compiler; documented C++98 compatibility exceptions. |
 | cppcheck | `--enable=all --inconclusive --check-level=exhaustive --force`; compiler preprocessing, shipped library models, whole-program analysis; XML findings filtered to changed locations. |
-| IWYU | All suggestions; changed include removals; additions compared against upstream baseline. |
+| IWYU | All suggestions; compilation entry's standard and diagnostics; changed include removals; additions compared against upstream baseline. |
 | qmllint | Discover every installed warning category, including plugins and disabled defaults; elevate each to error. |
 | qmlformat | Ignore project settings; normalize with Qt's parser; compare changes against scope; upstream-owned layout yields. |
 

@@ -475,7 +475,12 @@ def diagnostic_entry(entry: dict[str, Any], standard: str) -> dict[str, Any]:
     args.extend(["-Weverything", "-Werror", "-ferror-limit=0"])
     if cxx:
         args.extend(["-Wno-c++98-compat", "-Wno-c++98-compat-pedantic"])
-    return {**entry, "file": str(Path(entry["file"]).resolve()), "arguments": args}
+    return {
+        **entry,
+        "file": str(Path(entry["file"]).resolve()),
+        "arguments": args,
+        "lintmax-iwyu-arguments": [textual[0], "--no-default-config", *textual[1:]],
+    }
 
 
 def cache_tidy(entry: dict[str, Any], exported: Path, result: CompletedProcess[str]) -> None:

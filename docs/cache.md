@@ -18,6 +18,10 @@ IWYU caches current and baseline reports; generated Qt mappings remain part of i
 Dependency inventories identify Qt without repeating compiler preprocessing.
 Qt mapping identity includes derived generator inputs because installed headers can change within one Qt version.
 
+IWYU resolves dependencies under the entry's original standard before cache lookup because language conditionals can select different headers.
+Those headers' contents enter both report and comparison keys; publication validates their contents again.
+Baseline comparisons map stored compilation arguments and avoid reusing the current tree's dependency metadata.
+
 Cppcheck caches compiler preprocessing and retains its native hash cache through `--cppcheck-build-dir`.
 Its compilation compiler also resolves dependencies before lookup because its predefined macros can differ from managed LLVM's macros.
 Fresh dependency probes resolve inputs; they do not count as analyzer executions.

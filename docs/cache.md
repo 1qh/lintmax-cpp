@@ -14,13 +14,14 @@ Missing tools, missing inputs, invalid cache data, and incomplete analysis fail 
 Inputs receive a second content check before publication because edits during native execution must never poison cached verdicts.
 
 Clang-tidy caches native output and exported diagnostics; scope filtering and coverage checks still consume every restored report.
-IWYU caches current and baseline reports; generated Qt mappings remain part of its identity.
+IWYU caches current reports and native symbol locations; generated Qt mappings remain part of its identity.
 Dependency inventories identify Qt without repeating compiler preprocessing.
 Qt mapping identity includes derived generator inputs because installed headers can change within one Qt version.
 
 IWYU resolves dependencies under the entry's original standard before cache lookup because language conditionals can select different headers.
 Those headers' contents enter both report and comparison keys; publication validates their contents again.
-Baseline comparisons map stored compilation arguments and avoid reusing the current tree's dependency metadata.
+Explicit baseline comparison reproductions map stored compilation arguments and avoid reusing the current tree's dependency metadata.
+Gate verdicts use changed symbol locations because baseline subtraction cannot establish changed-line ownership.
 
 Cppcheck caches compiler preprocessing and retains its native hash cache through `--cppcheck-build-dir`.
 Its compilation compiler also resolves dependencies before lookup because its predefined macros can differ from managed LLVM's macros.

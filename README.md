@@ -61,7 +61,7 @@ Deleted lines create no diagnostic locations. Missing branches and databases fai
 Each tool reports judged, eligible, and touched files, plus submitted and completed compilation contexts.
 Formatter coverage also lists `yielded` files and their `layout_owner`; yielded files never count as formatter judgments.
 Deletion-only changes remain touched files; own diagnostics require surviving changed lines.
-Upstream style still judges every touched file.
+Upstream style scans every touched file; only changed-line differences become findings.
 Incomplete analysis never reports complete coverage.
 Compiler languages define tool applicability; each unsupported file names its language and gate-owned documentation.
 `context_indices` joins submitted translation units to the dependency inventory; unsupported files never count as judged.
@@ -74,13 +74,13 @@ QML syntax errors block analysis even outside changed lines.
 
 | Stage | Policy |
 | - | - |
-| Upstream style | Run upstream-base `checkcodestyle.cmake` over all touched C++ files in one isolated scan; reject every diff. |
+| Upstream style | Run upstream-base `checkcodestyle.cmake` over all touched C++ files in one isolated scan; reject changed-line diffs. |
 | Source policy | Reject scoped source suppressions; project rule settings have no authority. |
 | clang-format | Explicit gate style; changed-line mode; no project style inheritance; upstream-owned layout yields. |
 | clang-tidy | Wildcard quality checks, gate-owned codebase policy exclusions and version-bound Objective-C++ exception, `WarningsAsErrors: '*'`, all headers, system headers; changed-line filter. |
 | Compiler diagnostics | `-Weverything -Werror`; remove project warning suppressions; newest standard accepted by fork compiler; documented C++98 compatibility exceptions. |
 | cppcheck | `--enable=all --inconclusive --check-level=exhaustive --force`; compiler preprocessing, shipped library models, whole-program analysis; XML findings filtered to changed locations. |
-| IWYU | All suggestions; compilation entry's standard and diagnostics; changed include removals; additions compared against upstream baseline. |
+| IWYU | All suggestions; compilation entry's standard and diagnostics; changed include removals; additions require changed symbol uses. |
 | qmllint | Discover every installed warning category, including plugins and disabled defaults; elevate each to error. |
 | qmlformat | Ignore project settings; normalize with Qt's parser; compare changes against scope; upstream-owned layout yields. |
 
@@ -133,13 +133,14 @@ Upstream style runs first. Unit and visual tests remain mandatory release gates 
 Upstream style owns layout on exactly the files it judges, including touched files without surviving changed lines.
 MuseScore's upstream stage judges C++ and headers; QML remains subject to qmlformat.
 clang-tidy, cppcheck, IWYU, qmllint, and source policy retain their full scope.
-Fix reapplies upstream layout after semantic fixes; check rejects every upstream reformat diff.
+Fix reapplies scoped upstream layout after semantic fixes; check rejects changed-line upstream reformat diffs.
 
 Formatting fixes stay inside changed lines. Edits crossing that boundary remain findings.
 clang-tidy replacements require every affected line in scope; overlapping fixes fail.
-IWYU compares missing-include suggestions with a checkout of the upstream base because IWYU lacks a line filter.
-Baseline analysis runs only for additions needing comparison; changed-line removals and whole-file additions do not require it.
+IWYU's native use diagnostics attribute include and declaration suggestions to changed symbol uses.
+Gate analysis uses current-tree reports; explicit comparison reproductions retain original upstream diagnostics.
 Preexisting suggestions outside touched files remain upstream's responsibility.
+Existing-file findings and fixes require changed lines; added files receive whole-file checks. See [fork scope](docs/fork-scope.md).
 Analysis errors outside changed lines still fail when they prevent analysis of our changes.
 cppcheck's location-free `checkersReport` information record describes coverage; diagnostic records remain findings.
 `noValidConfiguration` prevents coverage credit even when Cppcheck exits zero.

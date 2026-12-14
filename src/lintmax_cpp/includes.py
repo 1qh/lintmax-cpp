@@ -57,7 +57,7 @@ def suggestions(entry: dict[str, Any], executable: str, headers: list[str]) -> d
     saved = read_result(cached)
     if saved is not None:
         return parse_reports(saved["output"], directory)
-    result = run([executable, "-Xiwyu", "--error=1", *mapping, *checks, *arguments], directory)
+    result = run([executable, "-Xiwyu", "--error=1", "-Xiwyu", "--verbose=3", *mapping, *checks, *arguments], directory)
     output = result.stdout + result.stderr
     if result.returncode not in {0, 1} or re.search(r"(?:fatal )?error:", output):
         msg = f"IWYU analysis blocked: {output}"
@@ -110,8 +110,23 @@ def include_entry(entry: dict[str, Any]) -> dict[str, Any]:
     return entry
 
 
-def parse_reports(output: str, directory: Path) -> dict[str, list[tuple[str, int, str]]]:
+def report_uses(output: str, directory: Path) -> tuple[dict[str, list[tuple[str, int, str]]], list[tuple[str, int, str]]]:
     reports: dict[str, list[tuple[str, int, str]]] = {}
+    declarations: list[tuple[str, int, str]] = []
+    for line in output.splitlines():
+        use = re.match(r'^(.*?):(\d+):\d+: warning: .* is defined in ([<"].*?[>"]), which isn.t directly #included', line)
+        if use:
+            reports.setdefault(str((directory / use[1]).resolve()), []).append(
+                ("use", int(use[2]), "#include " + use[3]),
+            )
+        declaration = re.match(r"^(.*?):(\d+):\d+: warning: (.*?) needs a declaration,", line)
+        if declaration:
+            declarations.append((str((directory / declaration[1]).resolve()), int(declaration[2]), declaration[3]))
+    return reports, declarations
+
+
+def parse_reports(output: str, directory: Path) -> dict[str, list[tuple[str, int, str]]]:
+    reports, declarations = report_uses(output, directory)
     current = None
     kind = ""
     complete = "has correct #includes/fwd-decls" in output
@@ -132,6 +147,11 @@ def parse_reports(output: str, directory: Path) -> dict[str, list[tuple[str, int
     if not complete:
         msg = f"IWYU did not finish analysis: {output}"
         raise Failure(msg)
+    for path, number, symbol in declarations:
+        additions = [text for action, _, text in reports.get(path, []) if action == "add" and not text.startswith("#")]
+        for text in additions:
+            if all(re.search(rf"\b{re.escape(part)}\b", text) for part in symbol.split("::")):
+                reports[path].append(("use", number, text))
     return reports
 
 
@@ -182,12 +202,29 @@ def cached_reports(
     caller["lintmax-hit-IWYU"] = saved is not None
     if saved is not None:
         return restore_reports(saved["report"], scope.root), restore_reports(saved["old"], baseline)
-    report, old = compare_reports(scope, entry, executable, headers, baseline)
+    report = suggestions(entry, executable, headers)
+    validate_report_uses(scope, report)
+    old: dict[str, list[tuple[str, int, str]]] = {}
     write_result(
         cached,
         {"report": report, "old": {str(Path(name).relative_to(baseline)): items for name, items in old.items()}},
     )
     return report, old
+
+
+def validate_report_uses(scope: Scope, report: dict[str, list[tuple[str, int, str]]]) -> None:
+    for name, items in report.items():
+        try:
+            relative = Path(name).relative_to(scope.root).as_posix()
+        except ValueError:
+            continue
+        if relative not in scope.lines or scope.lines[relative] is None or scope.lines[relative] == []:
+            continue
+        uses = {text for kind, _, text in items if kind == "use"}
+        for kind, _, text in items:
+            if kind == "add" and text not in uses:
+                msg = f"IWYU missing symbol use location: {name}: {text}"
+                raise Failure(msg)
 
 
 def prepare_baseline(scope: Scope, baseline: Path) -> None:
@@ -233,8 +270,8 @@ def compare_reports(
 def report_edits(
     scope: Scope,
     report: dict[str, list[tuple[str, int, str]]],
-    old: dict[str, list[tuple[str, int, str]]],
-    baseline: Path,
+    _old: dict[str, list[tuple[str, int, str]]],
+    _baseline: Path,
 ) -> dict[str, list[tuple[str, int, str]]]:
     edits: dict[str, list[tuple[str, int, str]]] = {}
     for name, items in report.items():
@@ -244,12 +281,21 @@ def report_edits(
             continue
         if relative_name not in scope.lines or scope.lines[relative_name] == []:
             continue
-        previous = {(kind, text) for kind, _, text in old.get(str(baseline / relative_name), [])}
-        for kind, line, text in items:
+        used = {text for kind, line, text in items if kind == "use" and scope.contains(name, line)}
+        for kind, number, text in items:
+            if kind == "use":
+                continue
+            line = number
             if kind == "remove" and not scope.contains(name, line):
                 continue
-            if kind == "add" and scope.lines[relative_name] is not None and (kind, text) in previous:
+            if kind == "add" and scope.lines[relative_name] is not None and text not in used:
                 continue
+            if kind == "add" and scope.lines[relative_name] is not None:
+                line = min(
+                    number
+                    for action, number, include in items
+                    if action == "use" and include == text and scope.contains(name, number)
+                )
             edits.setdefault(name, []).append((kind, line, text))
     return edits
 
@@ -259,20 +305,31 @@ def apply_edits(scope: Scope, edits: dict[str, set[tuple[str, int, str]]]) -> li
     for name, items in edits.items():
         path = Path(name)
         lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        line_numbers = list(range(1, len(lines) + 1))
         for kind, line, text in sorted(items, key=operator.itemgetter(1), reverse=True):
             if kind == "remove":
                 if lines[line - 1].strip() != text:
                     msg = f"IWYU removal mismatch: {name}:{line}"
                     raise Failure(msg)
                 del lines[line - 1]
-        additions = sorted(text + "\n" for kind, _, text in items if kind == "add")
+                del line_numbers[line - 1]
+        additions = sorted({text + "\n" for kind, _, text in items if kind == "add"})
         if additions:
-            findings.extend(insert_additions(scope, path, lines, additions))
+            unplaced = insert_additions(scope, path, lines, additions, line_numbers)
+            findings.extend(unplaced)
+            if unplaced:
+                continue
         path.write_text("".join(lines), encoding="utf-8")
     return findings
 
 
-def insert_additions(scope: Scope, path: Path, lines: list[str], additions: list[str]) -> list[Finding]:
+def insert_additions(
+    scope: Scope,
+    path: Path,
+    lines: list[str],
+    additions: list[str],
+    line_numbers: list[int],
+) -> list[Finding]:
     spans = scope.lines[path.relative_to(scope.root).as_posix()]
     position = (
         0
@@ -281,7 +338,7 @@ def insert_additions(scope: Scope, path: Path, lines: list[str], additions: list
             (
                 index
                 for index, line in enumerate(lines)
-                if scope.contains(path, index + 1) and re.match(r"^\s*#\s*include\b", line)
+                if scope.contains(path, line_numbers[index]) and re.match(r"^\s*#\s*include\b", line)
             ),
             -1,
         )

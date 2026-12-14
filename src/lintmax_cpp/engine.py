@@ -7,6 +7,7 @@ import re
 import shutil
 import tempfile
 import xml.etree.ElementTree as ET
+from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -17,7 +18,7 @@ from typing import Any, Required, TypedDict, Unpack
 
 import yaml
 from pygments.lexers import get_lexer_by_name
-from pygments.token import Comment
+from pygments.token import Comment, String
 
 from .cache import (
     cache_entries,
@@ -134,33 +135,91 @@ def line_at(path: Path, offset: int) -> int:
     return path.read_bytes()[:offset].count(b"\n") + 1
 
 
+def qml_layout_key(line: str) -> str:
+    lexer = get_lexer_by_name("qml")
+    return "".join(
+        value if token in String else re.sub(r"\s+", "", value) for _, token, value in lexer.get_tokens_unprocessed(line)
+    )
+
+
+def format_token_inventory(lines: list[str], tool: str) -> Counter[str]:
+    lexer = get_lexer_by_name("qml" if tool == "qmlformat" else "cpp")
+    tokens = [
+        value if token in String or token in Comment.PreprocFile else re.sub(r"\s+", "", value)
+        for _, token, value in lexer.get_tokens_unprocessed("".join(lines))
+    ]
+    return Counter(value for value in tokens if value and (tool != "qmlformat" or value != ";"))
+
+
+def qml_range_layout(scope: Scope, name: str, old: list[str], new: list[str]) -> list[str]:
+    old_keys = [qml_layout_key(line) for line in old]
+    new_keys = [qml_layout_key(line) for line in new]
+    if [key for key in old_keys if key] == [key for key in new_keys if key] or all(
+        scope.contains(name, line) for line in range(1, len(old) + 1)
+    ):
+        return new
+    if Counter(key for key in old_keys if key) != Counter(key for key in new_keys if key):
+        return new
+    layouts: dict[str, deque[tuple[int, str]]] = defaultdict(deque)
+    for index, (key, line) in enumerate(zip(new_keys, new, strict=True)):
+        if key:
+            layouts[key].append((index, line))
+    aligned = [
+        layouts[key].popleft() if key else (index, line)
+        for index, (key, line) in enumerate(zip(old_keys, old, strict=True))
+    ]
+    spans = scope.lines[name]
+    for start, end in spans if spans is not None else []:
+        aligned[start - 1 : end] = sorted(aligned[start - 1 : end])
+    return [line for _, line in aligned]
+
+
+def format_opcodes(old: list[str], new: list[str]) -> list[tuple[str, int, int, int, int]]:
+    opcodes = []
+    for kind, start, end, new_start, new_end in difflib.SequenceMatcher(a=old, b=new, autojunk=False).get_opcodes():
+        if kind == "replace" and end - start == new_end - new_start:
+            opcodes.extend(
+                (kind, index, index + 1, new_start + index - start, new_start + index - start + 1)
+                for index in range(start, end)
+            )
+        else:
+            opcodes.append((kind, start, end, new_start, new_end))
+    return opcodes
+
+
 def scoped_format(scope: Scope, name: str, formatted: str, tool: str, *, fix: bool) -> list[Finding]:
     path = scope.root / name
     old = path.read_text().splitlines(keepends=True)
     new = formatted.splitlines(keepends=True)
+    if tool == "qmlformat" and scope.lines[name] is not None:
+        new = qml_range_layout(scope, name, old, new)
     changes = []
     findings = []
-    opcodes = difflib.SequenceMatcher(a=old, b=new, autojunk=False).get_opcodes()
-    atomic = all(
-        scope.contains(name, line)
-        for kind, start, end, _, _ in opcodes
-        if kind != "equal"
-        for line in range(start + 1, max(start + 2, end + 1))
-    )
-    for kind, start, end, new_start, new_end in opcodes:
+    for kind, start, end, new_start, new_end in format_opcodes(old, new):
         if kind == "equal":
             continue
         touched = list(range(start + 1, max(start + 2, end + 1)))
         if not any(scope.contains(name, line) for line in touched):
             continue
-        if fix and atomic:
+        if fix and all(scope.contains(name, line) for line in touched):
             changes.append((start, end, new[new_start:new_end]))
         else:
-            findings.append(Finding(tool, name, start + 1, "format", "format differs"))
+            number = next(line for line in touched if scope.contains(name, line))
+            findings.append(Finding(tool, name, number, "format", "format differs"))
     if changes:
+        candidate = list(old)
         for start, end, replacement in reversed(changes):
-            old[start:end] = replacement
-        path.write_text("".join(old))
+            candidate[start:end] = replacement
+        if (
+            scope.lines[name] is not None
+            and candidate != new
+            and format_token_inventory(old, tool) != format_token_inventory(candidate, tool)
+        ):
+            findings.extend(
+                Finding(tool, name, start + 1, "format", "format crosses changed-line boundary") for start, _, _ in changes
+            )
+        else:
+            path.write_text("".join(candidate))
     return findings
 
 
@@ -346,7 +405,7 @@ def style_findings(scope: Scope, clone: Path, targets: dict[str, Path], *, fix: 
             if fix:
                 findings.extend(scoped_format(scope, name, target.read_text(), "upstream-style", fix=True))
             else:
-                findings.append(Finding("upstream-style", name, 1, "uncrustify", "upstream formatting differs"))
+                findings.extend(scoped_format(scope, name, target.read_text(), "upstream-style", fix=False))
     return findings, had_diff
 
 

@@ -45,7 +45,7 @@ from lintmax_cpp.engine import (
 )
 from lintmax_cpp.engine import run as engine_run
 from lintmax_cpp.gate import analyze, attempt, gate
-from lintmax_cpp.includes import includes
+from lintmax_cpp.includes import compare_reports, includes
 from lintmax_cpp.preprocess import cached_source
 from lintmax_cpp.process import Failure, require
 from lintmax_cpp.scope import Scope, discover, source_state
@@ -1169,14 +1169,29 @@ class LanguageTests(_EngineFixture):
         try:
             completed = set()
             findings = includes(scope, self.entries, self.tools["include-what-you-use"], fix=False, completed=completed)
-            assert any(finding.rule == "failure" for finding in findings), str(findings)
-            assert completed == set()
+            assert completed == {0}, str(findings)
+            assert not any(finding.rule == "failure" for finding in findings), str(findings)
+            assert any(
+                finding.rule == "add" and finding.line == 2 and finding.message == "#include <utility>"
+                for finding in findings
+            ), str(findings)
+            with patch("lintmax_cpp.includes.cached_reports", side_effect=compare_reports):
+                completed = set()
+                findings = includes(
+                    scope,
+                    self.entries,
+                    self.tools["include-what-you-use"],
+                    fix=False,
+                    completed=completed,
+                )
+                assert any(finding.rule == "failure" for finding in findings), str(findings)
+                assert completed == set()
         finally:
             shutil.copyfile(saved, self.source)
         findings = includes(scope, self.entries, self.tools["include-what-you-use"], fix=False)
         assert not any(finding.rule == "failure" for finding in findings), str(findings)
         sys.stdout.write(
-            ("IWYU baseline: unnecessary comparison skipped; required comparison red -> copy restore green\n"),
+            ("IWYU: changed use completes without baseline; explicit comparison red -> copy restore green\n"),
         )
         sys.stdout.flush()
 

@@ -233,7 +233,7 @@ class StyleFixture:
         assert upstream_style(self.scope, self.tools) == []
         assert format_file(self.scope, "probe.cpp", self.tools, fix=False, upstream_files=style_files) == []
         _evidence("access labels: upstream owns layout; clang-format yields exactly its judged files")
-        self.scope.lines["probe.cpp"] = []
+        self.scope.lines["probe.cpp"] = [(3, 3)]
         shutil.copyfile(self.source, saved)
         self.source.write_text("class Probe\n{\n  public:\n    auto value() -> int;\n};\n")
         try:

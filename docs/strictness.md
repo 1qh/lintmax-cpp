@@ -78,6 +78,8 @@ Language applicability follows [native support](native-support.md#language-appli
 ## Formatter ownership
 
 Upstream's formatter owns layout on exactly the files judged by the upstream style stage.
+Existing files receive findings and fixes only on changed lines; added files receive whole-file checks.
+Scope follows [fork ownership](fork-scope.md); formatter ownership grants no authority over untouched upstream lines.
 clang-format and qmlformat yield their layout checks only on those files because opposite layout rules cannot share one result.
 Every non-layout check remains enabled with its original scope and severity.
 Project configuration cannot grant this exception; the gate selects files through its upstream stage.

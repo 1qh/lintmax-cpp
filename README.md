@@ -10,7 +10,7 @@ Also: [lintmax](https://github.com/1qh/lintmax), [lintmax-rs](https://github.com
 
 ## Install
 
-Python 3.11+, Git, Homebrew, and a CMake configure required.
+Python 3.13+, Git, Homebrew, and a CMake configure required.
 
 ```sh
 uv tool install git+https://github.com/1qh/lintmax-cpp
@@ -86,6 +86,7 @@ QML syntax errors block analysis even outside changed lines.
 
 Configure the fork itself to produce `compile_commands.json`; synthetic databases are rejected without CMake configure evidence.
 IWYU uses [generated Qt mappings](docs/qt-mappings.md) from each compilation context's Qt headers, cached by Qt version and generator identity.
+Standard-library mappings and compiler-verified include removals follow [include advice](docs/include-advice.md).
 Compilation entries follow [Clang's database specification](https://clang.llvm.org/docs/JSONCompilationDatabase.html#format).
 Both command strings and argument arrays work; relative working directories start at the database directory.
 Symlink paths retain their spelling; optional output fields survive normalization.

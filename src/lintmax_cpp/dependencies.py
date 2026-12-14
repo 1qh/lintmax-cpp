@@ -136,8 +136,10 @@ def scanner_entries(entries: list[dict[str, Any]], tools: dict[str, str]) -> lis
     scans = []
     for entry in entries:
         driver = "clang" if Path(entry["file"]).suffix in {".c", ".m"} else "clang++"
+        original = entry["arguments"]
+        end = original.index("--") if "--" in original else len(original)
         scans.append({
             **{key: value for key, value in entry.items() if not key.startswith("lintmax-")},
-            "arguments": [tools[driver], *[arg for arg in entry["arguments"][1:] if not arg.startswith("-W")]],
+            "arguments": [tools[driver], *[arg for arg in original[1:end] if not arg.startswith("-W")], *original[end:]],
         })
     return scans

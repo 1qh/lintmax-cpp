@@ -34,7 +34,8 @@ IWYU receives `--verbose=3` because native use diagnostics identify the source l
 Include removals require a changed include line.
 Additions require a symbol use on a changed line; unchanged uses cannot authorize unrelated additions.
 Forward declaration suggestions follow the same use-location rule.
-Missing native use locations fail analysis because unlocated suggestions cannot prove line ownership.
+Suggestions without native use locations use changed include lines as anchors because those lines own include edits.
+Unlocated suggestions without changed include anchors contribute no finding; they cannot authorize edits to untouched lines.
 Added files retain every suggestion.
 Scoped include additions retain their changed use location in reports.
 An addition with no changed include insertion point remains a finding because fix cannot edit untouched include blocks.

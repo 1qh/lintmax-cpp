@@ -22,7 +22,7 @@ from .cache import (
     write_result,
 )
 from .dependencies import compiler_dependencies
-from .process import Failure
+from .process import WORK, Failure
 from .process import compiler_run as run
 
 if TYPE_CHECKING:
@@ -52,7 +52,26 @@ def cppcheck_models(executable: str) -> tuple[frozenset[str], tuple[Path, ...]]:
     except (ET.ParseError, KeyError) as error:
         msg = f"invalid shipped Cppcheck models in {directory}: {error}"
         raise Failure(msg) from error
-    return macros, files[1:]
+    return macros, (files[1], expanded_model(files[2]))
+
+
+def expanded_model(original: Path) -> Path:
+    tree = ET.parse(original)
+    for node in list(tree.getroot().findall("define")):
+        if "##" not in node.attrib["value"]:
+            continue
+        name, parameters = node.attrib["name"].split("(", 1)
+        helper = "LINTMAX_MODEL_" + name
+        ET.SubElement(tree.getroot(), "define", {"name": helper + "(" + parameters, "value": node.attrib["value"]})
+        node.set("value", helper + "(" + parameters)
+    content = ET.tostring(tree.getroot(), encoding="unicode")
+    directory = WORK / "cache" / "cppcheck-models" / digest(content)
+    directory.mkdir(parents=True, exist_ok=True)
+    with locked(directory):
+        path = directory / original.name
+        if not path.is_file():
+            path.write_text(content, encoding="utf-8")
+    return path
 
 
 @cache
@@ -65,6 +84,8 @@ def modeled_roots(entry: dict[str, Any]) -> frozenset[Path]:
     roots: set[Path] = set()
     arguments = entry["arguments"]
     for index, argument in enumerate(arguments):
+        if argument == "--":
+            break
         for flag in ("-isystem", "-idirafter", "-iquote", "-I"):
             if argument == flag:
                 if index + 1 == len(arguments):
@@ -81,7 +102,10 @@ def modeled_roots(entry: dict[str, Any]) -> frozenset[Path]:
 def preprocess_arguments(original: list[str]) -> list[str]:
     arguments = []
     skip = False
-    for argument in original[1:]:
+    for index, argument in enumerate(original[1:], 1):
+        if argument == "--":
+            arguments.extend(original[index:])
+            break
         if skip:
             skip = False
         elif argument in {"-o", "-MF", "-MT", "-MQ"}:
@@ -169,7 +193,9 @@ def cppcheck_source(
         )
         + "\n",
     )
-    standards = [argument for argument in entry["arguments"] if argument.startswith("-std=")]
+    original = entry["arguments"]
+    end = original.index("--") if "--" in original else len(original)
+    standards = [argument for argument in original[:end] if argument.startswith("-std=")]
     return {
         "directory": entry["directory"],
         "file": str(source),

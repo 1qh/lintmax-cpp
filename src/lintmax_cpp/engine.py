@@ -33,6 +33,7 @@ from .cache import (
     write_result,
 )
 from .compilation import normalize_entry
+from .headercheck import removal_required
 from .parallel import parallelism
 from .preprocess import PreprocessPolicy, cached_source, canonical_path, cppcheck_models
 from .process import Failure, require
@@ -504,12 +505,13 @@ def newest_standard(compiler: str, cwd: Path) -> str:
     return max(supported)[1]
 
 
-def diagnostic_entry(entry: dict[str, Any], standard: str) -> dict[str, Any]:
-    cxx = Path(entry["file"]).suffix not in {".c", ".m"}
-    original = entry["arguments"]
+def textual_arguments(original: list[str]) -> list[str]:
     textual = []
     index = 0
     while index < len(original):
+        if original[index] == "--":
+            textual.extend(original[index:])
+            break
         if original[index : index + 2] == ["-Xclang", "-include-pch"]:
             index += 4 if original[index + 2 : index + 3] == ["-Xclang"] else 3
         elif original[index] == "-include-pch":
@@ -517,9 +519,18 @@ def diagnostic_entry(entry: dict[str, Any], standard: str) -> dict[str, Any]:
         else:
             textual.append(original[index])
             index += 1
+    return textual
+
+
+def diagnostic_entry(entry: dict[str, Any], standard: str) -> dict[str, Any]:
+    cxx = Path(entry["file"]).suffix not in {".c", ".m"}
+    textual = textual_arguments(entry["arguments"])
     args = [textual[0], "--no-default-config"]
     skip = False
-    for arg in textual[1:]:
+    for index, arg in enumerate(textual[1:], 1):
+        if arg == "--":
+            args.extend(textual[index:])
+            break
         if skip:
             skip = False
             continue
@@ -529,11 +540,11 @@ def diagnostic_entry(entry: dict[str, Any], standard: str) -> dict[str, Any]:
             continue
         else:
             args.append(arg)
+    diagnostics = ["-Weverything", "-Werror", "-ferror-limit=0"]
     if cxx:
-        args.append(f"-std={standard}")
-    args.extend(["-Weverything", "-Werror", "-ferror-limit=0"])
-    if cxx:
-        args.extend(["-Wno-c++98-compat", "-Wno-c++98-compat-pedantic"])
+        diagnostics = [f"-std={standard}", *diagnostics, "-Wno-c++98-compat", "-Wno-c++98-compat-pedantic"]
+    position = args.index("--") if "--" in args else len(args)
+    args[position:position] = diagnostics
     return {
         **entry,
         "file": str(Path(entry["file"]).resolve()),
@@ -609,15 +620,23 @@ def tidy_execute(
     return entry, exported, result
 
 
+class TidyUnitOptions(TypedDict, total=False):
+    language: str
+    scope: Scope | None
+
+
 def tidy_unit(
     job: tuple[int, dict[str, Any]],
     tools: dict[str, str],
     folder: Path,
     line_filter: list[dict[str, Any]],
-    language: str = "c++",
+    **options: Unpack[TidyUnitOptions],
 ) -> tuple[dict[str, Any], Path, CompletedProcess[str] | Failure]:
+    language = options.get("language", "c++")
+    scope = options.get("scope")
     try:
         result = tidy_execute(job, tools, folder, line_filter, language)
+        validate_tidy_removals(result[0], result[1], scope)
     except (Failure, OSError) as error:
         return job[1], folder / f"tidy-unit-{job[0]}" / "fixes.yaml", Failure(str(error))
     else:
@@ -646,6 +665,51 @@ def tidy_report(exported: Path) -> list[dict[str, Any]]:
     return diagnostics
 
 
+def required_cleaner_header(
+    diagnostic: dict[str, Any],
+    entry: dict[str, Any],
+    path: Path,
+    line: int,
+    *,
+    accepted: dict[Path, tuple[set[int], list[str]]] | None = None,
+) -> bool:
+    return bool(
+        diagnostic["DiagnosticName"] == "misc-include-cleaner"
+        and "not used directly" in diagnostic["DiagnosticMessage"]["Message"]
+        and removal_required(entry, path, line, accepted=accepted),
+    )
+
+
+def validate_tidy_removals(entry: dict[str, Any], exported: Path, scope: Scope | None = None) -> None:
+    if not exported.is_file():
+        return
+    diagnostics = tidy_report(exported)
+    updated = False
+    accepted: dict[Path, tuple[set[int], list[str]]] = {}
+    for diagnostic in diagnostics:
+        if diagnostic["DiagnosticName"] != "misc-include-cleaner" or "LintmaxRequiredHeader" in diagnostic:
+            continue
+        message = diagnostic["DiagnosticMessage"]
+        path = (Path(entry["directory"]) / message.get("FilePath", "")).resolve()
+        if path.is_file():
+            line = line_at(path, int(message.get("FileOffset", 0)))
+            if scope is not None and not scope.contains(path, line):
+                continue
+            diagnostic["LintmaxRequiredHeader"] = required_cleaner_header(
+                diagnostic,
+                entry,
+                path,
+                line,
+                accepted=accepted,
+            )
+            updated = True
+    if not updated:
+        return
+    payload = yaml.safe_load(exported.read_text(encoding="utf-8"))
+    payload["Diagnostics"] = diagnostics
+    exported.write_text(yaml.safe_dump(payload), encoding="utf-8")
+
+
 @dataclass
 class TidyAnalysis:
     scope: Scope
@@ -671,6 +735,8 @@ class TidyAnalysis:
         if not self.scope.contains(path, number):
             if diagnostic["DiagnosticName"] == "clang-diagnostic-error":
                 self.findings.append(failure("clang-tidy", f"analysis blocked at {path}:{number}: {message['Message']}"))
+            return
+        if diagnostic.get("LintmaxRequiredHeader"):
             return
         fixes = message.get("Replacements", [])
         if self.fix and fixes and all(replacement_in_scope(self.scope, replacement) for replacement in fixes):
@@ -779,7 +845,14 @@ def tidy(
     entries = cache_entries(entries, fix=fix)
     with ThreadPoolExecutor(max_workers=parallelism().contexts) as workers:
         results = workers.map(
-            lambda job: tidy_unit(job, tools, folder, line_filter, languages[job[0]] if languages is not None else "c++"),
+            lambda job: tidy_unit(
+                job,
+                tools,
+                folder,
+                line_filter,
+                language=languages[job[0]] if languages is not None else "c++",
+                scope=scope,
+            ),
             enumerate(entries),
         )
         for index, (entry, exported, result) in enumerate(results):
@@ -805,6 +878,9 @@ def cppcheck_entry(entry: dict[str, Any]) -> dict[str, Any]:
     arguments = []
     index = 0
     while index < len(original):
+        if original[index] == "--":
+            arguments.extend(original[index:])
+            break
         if original[index : index + 2] == ["-Xclang", "-include"]:
             index += 2
             if original[index : index + 1] == ["-Xclang"]:

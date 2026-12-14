@@ -14,6 +14,7 @@ Homebrew's bottle omits the generator; its release source supplies the same upst
 Generator absence or failure blocks analysis.
 
 The compiler's preprocessor line markers identify the selected QtCore installation, including forced includes.
+Root extraction stops at the first QtCore directory because versioned private paths belong to that installation.
 Its `qtcoreversion.h` identifies Qt's version; mappings never use the gate's unrelated Qt tooling installation.
 Framework headers receive the module directory structure expected by IWYU's generator.
 Runtime frameworks without headers contribute no mapping input.

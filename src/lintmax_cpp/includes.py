@@ -23,10 +23,12 @@ from .cache import (
 )
 from .dependencies import compiler_dependencies
 from .engine import Finding
+from .headercheck import removal_required
 from .parallel import parallelism
 from .process import Failure, require
 from .process import compiler_run as run
 from .qt import qt_mapping
+from .standard import standard_mapping
 
 if TYPE_CHECKING:
     from .scope import Scope
@@ -39,39 +41,70 @@ class IncludeOptions(TypedDict):
     applicable: NotRequired[set[int] | None]
 
 
+def context_mappings(entry: dict[str, Any], executable: str, arguments: list[str]) -> list[str]:
+    try:
+        dependencies = entry.get("lintmax-cache", {}).get("dependencies")
+        if dependencies is None:
+            dependencies = compiler_dependencies(entry, [entry["arguments"][0], "-E", "-fdirectives-only", *arguments])
+        mapping = qt_mapping([entry["arguments"][0], *arguments], Path(entry["directory"]), executable, dependencies)
+        return [*mapping, *standard_mapping(dependencies, executable)]
+    except Failure as error:
+        msg = f"IWYU analysis blocked: {error}"
+        raise Failure(msg) from error
+
+
 def suggestions(entry: dict[str, Any], executable: str, headers: list[str]) -> dict[str, list[tuple[str, int, str]]]:
     entry = include_entry(entry)
     checks = [argument for header in headers for argument in ("-Xiwyu", f"--check_also=*/{escape(header)}")]
     arguments = compiler_args(entry)
     directory = Path(entry["directory"])
-    mapping = qt_mapping(
-        [entry["arguments"][0], *arguments],
-        directory,
-        executable,
-        entry.get("lintmax-cache", {}).get("dependencies"),
-    )
+    mapping = context_mappings(entry, executable, arguments)
     mappings = {
         argument: file_digest(Path(argument.split("=", 1)[1])) for argument in mapping if "--mapping_file=" in argument
     }
     cached = context_directory(entry, "IWYU", executable, [arguments, checks, mappings])
     saved = read_result(cached)
     if saved is not None:
-        return parse_reports(saved["output"], directory)
+        return verified_reports(entry, saved["output"], directory)
     result = run([executable, "-Xiwyu", "--error=1", "-Xiwyu", "--verbose=3", *mapping, *checks, *arguments], directory)
     output = result.stdout + result.stderr
     if result.returncode not in {0, 1} or re.search(r"(?:fatal )?error:", output):
         msg = f"IWYU analysis blocked: {output}"
         raise Failure(msg)
-    reports = parse_reports(output, directory)
+    reports = verified_reports(entry, output, directory)
     validate_inputs(entry)
     write_result(cached, {"output": output})
+    return reports
+
+
+def verified_reports(entry: dict[str, Any], output: str, directory: Path) -> dict[str, list[tuple[str, int, str]]]:
+    return verified_edits(entry, parse_reports(output, directory))
+
+
+def verified_edits(
+    entry: dict[str, Any],
+    reports: dict[str, list[tuple[str, int, str]]],
+) -> dict[str, list[tuple[str, int, str]]]:
+    accepted: dict[Path, tuple[set[int], list[str]]] = {}
+    for name, items in reports.items():
+        path = Path(name)
+        additions = [text for kind, _, text in items if kind == "add"]
+        reports[name] = [
+            (kind, number, text)
+            for kind, number, text in items
+            if kind != "remove" or not removal_required(entry, path, number, additions, accepted=accepted)
+        ]
     return reports
 
 
 def compiler_args(entry: dict[str, Any]) -> list[str]:
     args: list[str] = []
     skip = False
-    for arg in entry.get("lintmax-iwyu-arguments", entry["arguments"])[1:]:
+    original = entry.get("lintmax-iwyu-arguments", entry["arguments"])
+    for index, arg in enumerate(original[1:], 1):
+        if arg == "--":
+            args.extend(original[index:])
+            break
         if skip:
             skip = False
         elif arg in {"-o", "-MF", "-MT", "-MQ"}:
@@ -186,13 +219,7 @@ def cached_reports(
 ) -> tuple[dict[str, list[tuple[str, int, str]]], dict[str, list[tuple[str, int, str]]]]:
     caller = entry
     entry = include_entry(entry)
-    arguments = [entry["arguments"][0], *compiler_args(entry)]
-    mapping = qt_mapping(
-        arguments,
-        Path(entry["directory"]),
-        executable,
-        entry.get("lintmax-cache", {}).get("dependencies"),
-    )
+    mapping = context_mappings(entry, executable, compiler_args(entry))
     mappings = {
         argument: file_digest(Path(argument.split("=", 1)[1])) for argument in mapping if "--mapping_file=" in argument
     }
@@ -204,6 +231,10 @@ def cached_reports(
         return restore_reports(saved["report"], scope.root), restore_reports(saved["old"], baseline)
     report = suggestions(entry, executable, headers)
     validate_report_uses(scope, report)
+    scoped = report_edits(scope, report, {}, baseline)
+    safe = verified_edits(entry, {name: list(items) for name, items in scoped.items()})
+    for name, items in report.items():
+        report[name] = [item for item in items if item not in scoped.get(name, []) or item in safe.get(name, [])]
     old: dict[str, list[tuple[str, int, str]]] = {}
     write_result(
         cached,
@@ -221,10 +252,15 @@ def validate_report_uses(scope: Scope, report: dict[str, list[tuple[str, int, st
         if relative not in scope.lines or scope.lines[relative] is None or scope.lines[relative] == []:
             continue
         uses = {text for kind, _, text in items if kind == "use"}
-        for kind, _, text in items:
+        anchors = [number for kind, number, _ in items if kind == "remove" and scope.contains(name, number)]
+        anchors.extend(
+            number
+            for number, line in enumerate(Path(name).read_text(encoding="utf-8").splitlines(), 1)
+            if scope.contains(name, number) and re.match(r"^\s*#\s*include\b", line)
+        )
+        for kind, _, text in list(items):
             if kind == "add" and text not in uses:
-                msg = f"IWYU missing symbol use location: {name}: {text}"
-                raise Failure(msg)
+                items.extend(("use", number, text) for number in anchors)
 
 
 def prepare_baseline(scope: Scope, baseline: Path) -> None:

@@ -1208,11 +1208,17 @@ class LanguageTests(_EngineFixture):
         )
 
     def test_iwyu_addition_stays_in_preamble(self) -> None:
+        (self.root / "provider.hpp").write_text("#pragma once\n#include <vector>\n")
+        self.source.write_text(
+            '#include "provider.hpp"\nauto main() -> int {\n'
+            "    std::vector<int> values;\n    return values.empty() ? 0 : 1;\n}\n",
+        )
         self.scope.lines = {"main.cpp": [(3, 3)]}
         saved = self.source.read_bytes()
-        report = {str(self.source.resolve()): [("add", 0, "#include <vector>")]}
-        with patch("lintmax_cpp.includes.suggestions", return_value=report):
-            assert includes(self.scope, self.entries, self.tools["include-what-you-use"], fix=True)
+        findings = includes(self.scope, self.entries, self.tools["include-what-you-use"], fix=True)
+        assert findings
+        assert any(finding.rule == "add" and finding.message == "#include <vector>" for finding in findings)
+        assert all(finding.rule != "failure" for finding in findings)
         assert self.source.read_bytes() == saved
 
     def test_qmllint(self) -> None:

@@ -54,6 +54,8 @@ Evidence artifacts: `.work/legacy/lintmax-cpp-libc-conflict.log`, `.work/legacy/
 | clang-diagnostic-c++98-compat | `auto main() -> int { return 0; }` | Standard trailing returns require C++11; modernize demands them. | Keep modernize; diagnose newest accepted standard. |
 | clang-diagnostic-c++98-compat-pedantic | `using Count = long long;` | The current standard provides `long long`; C++98 lacks it. | Keep standard integer types; diagnose newest accepted standard. |
 | misc-no-recursion / Objective-C++ on LLVM 23.1.7 | [Exact-class dispatch](objc-dispatch.md); compiler and runtime exit 0 | Nonrecursive dynamic dispatch crashes the check in `handleSCC`. | Exclude only this check in Objective-C++ contexts on this version. C and C++ retain it. |
+| misc-include-cleaner / required headers | [Implicit member access](include-advice.md#required-headers), LLVM 23.1.7 | Removing the reported header makes `shared_ptr::element_type` incomplete. | Retain only compiler-proven required headers; other findings remain enabled. |
+| IWYU / required include removals | Same input, IWYU 0.27 | Removal advice can discard definitions required for member access. | Retain a header only when its removal fails compilation and the original context passes. |
 
 Reproduce with LLVM 23.1.7:
 

@@ -119,7 +119,7 @@ def qt_mapping(arguments: list[str], directory: Path, executable: str, dependenc
         cores = {
             Path(match[1])
             for path in dependencies
-            if (match := re.match(r"(.+/(?:QtCore/|QtCore\.framework/(?:Versions/[^/]+/)?Headers/))", path))
+            if (match := re.match(r"(.+?/(?:QtCore/|QtCore\.framework/(?:Versions/[^/]+/)?Headers/))", path))
         }
     else:
         cores = discover_cores(arguments, directory)
@@ -149,5 +149,5 @@ def discover_cores(arguments: list[str], directory: Path) -> set[Path]:
             return {
                 (directory / match[1]).resolve()
                 for line in lines
-                if (match := re.match(r'^# \d+ "(.+/(?:QtCore/|QtCore\.framework/(?:Versions/[^/]+/)?Headers/))', line))
+                if (match := re.match(r'^# \d+ "(.+?/(?:QtCore/|QtCore\.framework/(?:Versions/[^/]+/)?Headers/))', line))
             }

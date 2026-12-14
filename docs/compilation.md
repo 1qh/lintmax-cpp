@@ -1,6 +1,6 @@
 # Compilation inputs
 
-Candidate: 0.1.20. Scope: compilation entries, compiler arguments, repository fixtures.
+Candidate: 0.1.23. Scope: compilation entries, compiler arguments, repository fixtures.
 
 ## Entry contract
 
@@ -20,7 +20,7 @@ Both primary and supplemental databases use that owner through `compilation_entr
 
 ## Include contract
 
-Six argument adapters preserve explicit includes: diagnostic entry, scanner entry, IWYU, Cppcheck, preprocessing, baseline mapping.
+Seven argument adapters preserve explicit includes: diagnostic entry, scanner entry, IWYU, Cppcheck, preprocessing, baseline mapping, and include-removal trials.
 Baseline mapping changes a path only when its corresponding baseline file exists.
 Cppcheck's generated analysis source retains compiler preprocessing; its final command needs no original include search paths.
 
@@ -29,6 +29,8 @@ They also discard `CCC_OVERRIDE_OPTIONS`, which can change arguments outside the
 Diagnostic entries disable implicit Clang driver configuration; explicit compilation arguments remain authoritative.
 Builtin and SDK headers retain normal compiler discovery.
 No explicit include path is deleted to conceal dependency conflicts.
+Argument transformations preserve inputs after `--`; diagnostic and trial options remain before the terminator.
+Controls cover native `./-o` paths and literal token preservation because Clang itself rejects bare `-o` input names.
 
 IWYU retains the compilation entry's language standard, warning flags, and diagnostic options because include analysis requires the project's accepted language.
 The diagnostic adapter stores those arguments before applying strict compiler settings; explicit precompiled headers become their existing textual includes.

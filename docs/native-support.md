@@ -107,6 +107,8 @@ External implementations use Cppcheck's shipped standard, Qt, and GoogleTest lib
 Unchanged GoogleTest and GoogleMock headers use those models; include roots require their actual public headers.
 Changed vendor headers retain their bodies, so a library name cannot hide changed defects.
 Managed `std.cfg`, `qt.cfg`, and `googletest.cfg` supply macro models; project files cannot replace them.
+Managed models expand arguments before token pasting through generated forwarding macros because nested arguments require expansion.
+The generated GoogleTest model retains every shipped definition and body; project files cannot replace it.
 [Cppcheck's manual](https://cppcheck.sourceforge.io/manual.html#include-paths), lines 355–361, recommends library models instead of standard-library bodies.
 The `--cppcheck-build-dir` option preserves whole-program checks with parallel analysis; manual lines 407–413 define that requirement.
 

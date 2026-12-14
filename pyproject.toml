@@ -4,9 +4,9 @@ build-backend = "hatchling.build"
 
 [project]
 name = "lintmax-cpp"
-version = "0.1.22"
+version = "0.1.23"
 description = "Maximum-strictness C++ and QML gate"
-requires-python = ">=3.11"
+requires-python = ">=3.13"
 license = "MIT"
 dependencies = ["Pygments", "PyYAML", "psutil"]
 

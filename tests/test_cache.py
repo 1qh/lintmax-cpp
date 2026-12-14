@@ -23,7 +23,7 @@ from lintmax_cpp.dependencies import compiler_dependencies
 from lintmax_cpp.engine import Finding, cppcheck_execute, tidy
 from lintmax_cpp.engine import run as native_run
 from lintmax_cpp.gate import analyze
-from lintmax_cpp.preprocess import preprocess_arguments
+from lintmax_cpp.preprocess import cppcheck_models, preprocess_arguments
 from lintmax_cpp.process import WORK, Failure, require
 from lintmax_cpp.scope import Scope
 
@@ -73,6 +73,7 @@ class CacheTests(_EngineFixture):
         native_files = set((self.root / ".work/lintmax-cpp/cache").glob("cppcheck-program/*/cppcheck-build/*.a[0-9]*"))
         assert len(native_files) == 3
         native_times = {path: path.stat().st_mtime_ns for path in native_files}
+        native_before = {str(path): path.read_text() for path in native_files}
         untouched = {
             path: path.stat().st_mtime_ns for path in native_files if str(self.root / "third.cpp") in path.read_text()
         }
@@ -111,7 +112,22 @@ class CacheTests(_EngineFixture):
             assert changed[tool]["executed_context_count"] == 2, tool
             assert changed[tool]["cached_context_indices"] == [2], tool
         assert all(path.stat().st_mtime_ns == modified for path, modified in untouched.items()), (
-            "unchanged native context cache rewritten"
+            "unchanged native context cache rewritten\n"
+            + json.dumps({
+                "native_before": native_before,
+                "native_after": {str(path): path.read_text() for path in native_files},
+                "times_before": {str(path): value for path, value in native_times.items()},
+                "times_after": {str(path): path.stat().st_mtime_ns for path in native_files},
+                "databases": {
+                    str(path): json.loads(path.read_text())
+                    for path in {native.parent.parent / "cppcheck-db.json" for native in native_files}
+                },
+                "sources": {
+                    str(path): path.read_text()
+                    for path in (self.root / ".work/lintmax-cpp/cache/preprocess").glob("*/unit-*.cpp")
+                },
+                "models": {str(path): file_digest(path) for path in cppcheck_models(self.tools["cppcheck"])[1]},
+            })
         )
         assert (
             len(

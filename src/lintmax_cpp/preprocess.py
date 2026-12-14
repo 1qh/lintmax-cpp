@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from .cache import (
     context_directory,
     context_identity,
+    digest,
     file_digest,
     input_digest,
     locked,
@@ -141,7 +142,9 @@ def cppcheck_source(
     if result.returncode:
         msg = f"{entry['file']}: preprocessing exit {result.returncode}: {result.stderr}"
         raise Failure(msg)
-    source = folder / ("unit.c" if Path(entry["file"]).suffix in {".c", ".m"} else "unit.cpp")
+    command_identity = {key: value for key, value in entry.items() if key != "lintmax-cache"}
+    stem = "unit-" + digest(command_identity) if "lintmax-cache" in entry else "unit"
+    source = folder / (stem + (".c" if Path(entry["file"]).suffix in {".c", ".m"} else ".cpp"))
     with source.open("w") as output:
         retained, external, vendor_roots = retain_source(
             output,

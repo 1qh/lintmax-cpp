@@ -20,7 +20,7 @@ from typing_extensions import override
 import lintmax_cpp
 from lintmax_cpp.cache import cache_root, context_directory, context_identity, file_digest, input_digest, validate_inputs
 from lintmax_cpp.dependencies import compiler_dependencies
-from lintmax_cpp.engine import Finding, tidy
+from lintmax_cpp.engine import Finding, cppcheck_execute, tidy
 from lintmax_cpp.engine import run as native_run
 from lintmax_cpp.gate import analyze
 from lintmax_cpp.preprocess import preprocess_arguments
@@ -110,7 +110,9 @@ class CacheTests(_EngineFixture):
         for tool in ("clang-tidy", "cppcheck", "IWYU"):
             assert changed[tool]["executed_context_count"] == 2, tool
             assert changed[tool]["cached_context_indices"] == [2], tool
-        assert all(path.stat().st_mtime_ns == modified for path, modified in untouched.items())
+        assert all(path.stat().st_mtime_ns == modified for path, modified in untouched.items()), (
+            "unchanged native context cache rewritten"
+        )
         assert (
             len(
                 {
@@ -134,6 +136,22 @@ class CacheTests(_EngineFixture):
         )
         sys.stdout.write("Cache: 3 cold, 0 warm, 2 shared-header edits, 0 copy-restored contexts per tool\n")
         sys.stdout.flush()
+
+    def test_native_cache_keeps_context_slots_across_reordering(self) -> None:
+        calls = 0
+
+        def execute(
+            entries: list[dict[str, Any]],
+            tools: dict[str, str],
+            folder: Path,
+        ) -> CompletedProcess[str]:
+            nonlocal calls
+            calls += 1
+            return cppcheck_execute(entries if calls == 1 else list(reversed(entries)), tools, folder)
+
+        with patch("lintmax_cpp.engine.cppcheck_execute", side_effect=execute):
+            self.test_content_cache_replays_verdict_and_invalidates_exact_dependencies()
+        assert calls == 2
 
     def test_idle_pool_observed_concurrency(self) -> None:
         active = 0
@@ -231,6 +249,16 @@ class CacheIdentityTests(unittest.TestCase):
 
 
 class CacheMutationTests(unittest.TestCase):
+    @staticmethod
+    def test_native_context_slot_guard_detects_source_mutation() -> None:
+        CacheMutationTests.assert_cache_mutation((
+            "preprocess.py",
+            'stem = "unit-" + digest(command_identity) if "lintmax-cache" in entry else "unit"',
+            'stem = "unit"',
+            "test_native_cache_keeps_context_slots_across_reordering",
+            "unchanged native context cache rewritten",
+        ))
+
     @staticmethod
     def test_stale_header_cache_defect_is_detected() -> None:
         CacheMutationTests.assert_cache_mutation((

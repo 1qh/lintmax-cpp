@@ -27,6 +27,9 @@ Cppcheck caches compiler preprocessing and retains its native hash cache through
 Its compilation compiler also resolves dependencies before lookup because its predefined macros can differ from managed LLVM's macros.
 Fresh dependency probes resolve inputs; they do not count as analyzer executions.
 Every changed context receives a new preprocessed source path; unchanged sources retain their paths and native cached analysis.
+Cached source basenames include the compilation command's digest because Cppcheck numbers native cache slots by basename and submission order.
+Dependency contents change parent cache directories while each compilation context retains its basename.
+Reordering contexts must preserve unchanged native files and invalidate exactly the contexts whose headers changed.
 The full context list still enters whole-program analysis when any context changes; cached contexts remain available for cross-context checks.
 The complete XML report receives an aggregate key over all contexts, tool binary, and shipped model contents.
 An unchanged run restores that report without launching Cppcheck.

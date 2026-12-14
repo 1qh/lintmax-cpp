@@ -5,6 +5,10 @@ on:
       - "**"
   pull_request:
   workflow_dispatch:
+    inputs:
+      cache_probe:
+        type: boolean
+        default: false
   schedule:
     - cron: "23 2 * * *"
 permissions:
@@ -36,9 +40,15 @@ jobs:
           ensure_latest()
           PY
       - name: Real engines and mutation controls
+        if: ${{ !inputs.cache_probe }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: uv run python -m unittest discover -s tests -v
+      - name: Cache reproduction
+        if: ${{ inputs.cache_probe }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run python -m unittest discover -s tests -p test_cache.py -v
       - name: Types
         run: uv run --with ty ty check src tests
       - name: Preserve failure evidence

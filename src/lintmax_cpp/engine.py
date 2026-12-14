@@ -959,7 +959,6 @@ def cppcheck_execute(
             tools["cppcheck"],
             f"--project={path}",
             f"--cppcheck-build-dir={build}",
-            "--debug-analyzerinfo",
             f"-j{workers}",
             *libraries,
             "--enable=all",

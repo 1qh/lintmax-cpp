@@ -23,7 +23,7 @@ from lintmax_cpp.dependencies import compiler_dependencies
 from lintmax_cpp.engine import Finding, cppcheck_execute, tidy
 from lintmax_cpp.engine import run as native_run
 from lintmax_cpp.gate import analyze
-from lintmax_cpp.preprocess import preprocess_arguments
+from lintmax_cpp.preprocess import PreprocessPolicy, cppcheck_models, cppcheck_source, preprocess_arguments
 from lintmax_cpp.process import WORK, Failure, require
 from lintmax_cpp.scope import Scope
 
@@ -46,6 +46,77 @@ class CacheTests(_EngineFixture):
             dict.fromkeys(("main.cpp", "second.cpp", "third.cpp", "shared.hpp", "isolated.hpp")),
             None,
         )
+
+    def test_cppcheck_line_markers_preserve_native_identity(self) -> None:
+        text = (
+            f'# 100 "{self.source}"\n'
+            "extern int earlier;\n"
+            f'# 1 "{self.source}"\n'
+            '# 1 "<built-in>"\n'
+            '# 1 "<built-in>"\n'
+            "\n"
+            '# 567 "<built-in>"\n'
+            '# 1 "<command line>"\n'
+            f'# 1 "{self.isolated}"\n'
+            f'# 25 "{self.source}"\n'
+            "#define EMPTY_CONTINUATION \\\n"
+            "\n"
+            "auto main() -> int { int* pointer = nullptr; return *pointer; }\n"
+        )
+        folder = self.root / "marker-input"
+        with patch("lintmax_cpp.preprocess.run", return_value=CompletedProcess([], 0, text, "")):
+            prepared = cppcheck_source(
+                self.root,
+                self.entries[0],
+                folder,
+                policy=PreprocessPolicy(frozenset(), frozenset()),
+            )
+        require([self.tools["clang++"], "-std=c++2c", "-fsyntax-only", prepared["file"]], self.root)
+        previous = False
+        for line in Path(prepared["file"]).read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                marker = line.startswith("#line ")
+                assert not (marker and previous), "adjacent empty line markers destabilize native hashes"
+                previous = marker
+        native = self.root / "marker-native"
+        native.mkdir()
+        result = cppcheck_execute([prepared], self.tools, native)
+        assert 'id="nullPointer"' in result.stderr, result.stderr
+        assert 'line="27"' in result.stderr, result.stderr
+        files = list((native / "cppcheck-build").glob("*.a1"))
+        assert len(files) == 1
+        before = files[0].stat().st_mtime_ns
+        cppcheck_execute([prepared], self.tools, native)
+        assert files[0].stat().st_mtime_ns == before, "unchanged native context cache rewritten"
+
+    def test_cppcheck_source_operand_is_not_an_option(self) -> None:
+        self.source.write_text("auto main() -> int { int* pointer = nullptr; return *pointer; }\n")
+        prepared = cppcheck_source(
+            self.root,
+            self.entries[0],
+            self.root / "operand-input",
+            policy=PreprocessPolicy(frozenset(), frozenset()),
+        )
+        folder = self.root / "operand-native"
+        folder.mkdir()
+
+        def verbose(
+            args: list[str],
+            cwd: Path,
+            data: str | None = None,
+            timeout: int = 600,
+            env: dict[str, str] | None = None,
+        ) -> CompletedProcess[str]:
+            return native_run([*args, "--verbose"], cwd, data, timeout, env)
+
+        with patch("lintmax_cpp.engine.run", side_effect=verbose):
+            result = cppcheck_execute([prepared], self.tools, folder)
+        record = json.loads((folder / "cppcheck-db.json").read_text())[0]
+        argument = record["arguments"][-1]
+        assert not argument.startswith("/"), "compiler source was parsed as an option"
+        assert (Path(record["directory"]) / argument).resolve() == Path(record["file"]).resolve()
+        assert "Undefines:" in result.stdout.splitlines(), result.stdout
+        assert 'id="nullPointer"' in result.stderr, result.stderr
 
     def test_compiler_dependency_manifest_preserves_paths(self) -> None:
         names = ("forced space.hpp", "apostrophe'header.hpp", "cash$header.hpp", "hash#header.hpp", "slash\\header.hpp")
@@ -73,6 +144,7 @@ class CacheTests(_EngineFixture):
         native_files = set((self.root / ".work/lintmax-cpp/cache").glob("cppcheck-program/*/cppcheck-build/*.a[0-9]*"))
         assert len(native_files) == 3
         native_times = {path: path.stat().st_mtime_ns for path in native_files}
+        native_before = {str(path): path.read_text() for path in native_files}
         untouched = {
             path: path.stat().st_mtime_ns for path in native_files if str(self.root / "third.cpp") in path.read_text()
         }
@@ -111,7 +183,22 @@ class CacheTests(_EngineFixture):
             assert changed[tool]["executed_context_count"] == 2, tool
             assert changed[tool]["cached_context_indices"] == [2], tool
         assert all(path.stat().st_mtime_ns == modified for path, modified in untouched.items()), (
-            "unchanged native context cache rewritten"
+            "unchanged native context cache rewritten\n"
+            + json.dumps({
+                "native_before": native_before,
+                "native_after": {str(path): path.read_text() for path in native_files},
+                "times_before": {str(path): value for path, value in native_times.items()},
+                "times_after": {str(path): path.stat().st_mtime_ns for path in native_files},
+                "databases": {
+                    str(path): json.loads(path.read_text())
+                    for path in {native.parent.parent / "cppcheck-db.json" for native in native_files}
+                },
+                "sources": {
+                    str(path): path.read_text()
+                    for path in (self.root / ".work/lintmax-cpp/cache/preprocess").glob("*/unit-*.cpp")
+                },
+                "models": {str(path): file_digest(path) for path in cppcheck_models(self.tools["cppcheck"])[1]},
+            })
         )
         assert (
             len(
@@ -249,6 +336,26 @@ class CacheIdentityTests(unittest.TestCase):
 
 
 class CacheMutationTests(unittest.TestCase):
+    @staticmethod
+    def test_empty_marker_guard_detects_source_mutation() -> None:
+        CacheMutationTests.assert_cache_mutation((
+            "preprocess.py",
+            'output.write(f"#\\n#line {marker[1]} {marker[2]}\\n")',
+            'output.write(f"#line {marker[1]} {marker[2]}\\n")',
+            "test_cppcheck_line_markers_preserve_native_identity",
+            "adjacent empty line markers destabilize native hashes",
+        ))
+
+    @staticmethod
+    def test_source_operand_guard_detects_source_mutation() -> None:
+        CacheMutationTests.assert_cache_mutation((
+            "engine.py",
+            '"./" + str(source.relative_to(Path(entry["directory"]).resolve(), walk_up=True))',
+            "str(source)",
+            "test_cppcheck_source_operand_is_not_an_option",
+            "compiler source was parsed as an option",
+        ))
+
     @staticmethod
     def test_native_context_slot_guard_detects_source_mutation() -> None:
         CacheMutationTests.assert_cache_mutation((

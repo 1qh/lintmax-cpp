@@ -948,7 +948,18 @@ def cppcheck_execute(
     folder: Path,
 ) -> CompletedProcess[str]:
     path = folder / "cppcheck-db.json"
-    path.write_text(json.dumps([cppcheck_entry(entry) for entry in entries]))
+    records = []
+    for entry in entries:
+        record = cppcheck_entry(entry)
+        source = Path(entry["file"])
+        argument = (
+            "./" + str(source.relative_to(Path(entry["directory"]).resolve(), walk_up=True))
+            if source.is_absolute()
+            else str(source)
+        )
+        record["arguments"] = [argument if value == entry["file"] else value for value in record["arguments"]]
+        records.append(record)
+    path.write_text(json.dumps(records))
     build = folder / "cppcheck-build"
     build.mkdir(exist_ok=True)
     workers = min(parallelism().contexts, len(entries))

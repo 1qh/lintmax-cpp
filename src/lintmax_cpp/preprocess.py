@@ -137,7 +137,7 @@ def retain_source(
             )
             excluded = filename.startswith("<") or not path.is_relative_to(root) or vendor
             (external if excluded else retained).add(str(path))
-            output.write(f"#line {marker[1]} {marker[2]}\n")
+            output.write(f"#\n#line {marker[1]} {marker[2]}\n")
         else:
             directive = re.match(r"^#\s*(define|undef)\s+([A-Za-z_]\w*)", line)
             if directive:

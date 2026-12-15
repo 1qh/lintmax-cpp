@@ -30,6 +30,12 @@ Every changed context receives a new preprocessed source path; unchanged sources
 Cached source basenames include the compilation command's digest because Cppcheck numbers native cache slots by basename and submission order.
 Dependency contents change parent cache directories while each compilation context retains its basename.
 Reordering contexts must preserve unchanged native files and invalidate exactly the contexts whose headers changed.
+Preprocessing fences line markers with standard null directives because Cppcheck's token deletion can otherwise change native checksums through allocator reuse.
+Every file transition remains intact because dropping empty transitions can hide backward line resets.
+Null directives add no declarations; retained tokens keep their original file and line.
+Blank macro continuations remain intact because their newline terminates the definition.
+Cppcheck's database uses relative source operands because its importer interprets absolute `/U` paths as undefine options.
+The database retains the absolute source identity and original working directory.
 The full context list still enters whole-program analysis when any context changes; cached contexts remain available for cross-context checks.
 The complete XML report receives an aggregate key over all contexts, tool binary, and shipped model contents.
 An unchanged run restores that report without launching Cppcheck.
@@ -48,3 +54,5 @@ Copy restoration recovers the original cache entries.
 Cppcheck's native analysis data changes for exactly those two contexts; the unrelated context's data retains its modification time.
 The stale-cache mutation replaces dependency content hashes with path names; the exact invalidation assertion must fail.
 Identity, dependency-path, and tracked-input controls also require planted source defects to fail before copy restoration passes.
+Marker and source-operand controls require planted adapter defects to fail before copy restoration passes.
+Both controls retain real Cppcheck null-dereference detection; marker controls also retain source lines and unchanged native modification times.

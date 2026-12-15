@@ -15,6 +15,30 @@ from lintmax_cpp.update import self_update
 
 class UpdateTests(unittest.TestCase):
     @staticmethod
+    def test_dependencies_upgrade_without_gate_revision_change() -> None:
+        metadata = Mock()
+        metadata.read_text.return_value = json.dumps({
+            "url": "https://github.com/1qh/lintmax-cpp",
+            "vcs_info": {"commit_id": "same"},
+        })
+        with (
+            tempfile.TemporaryDirectory(prefix="lintmax-dependency-update-") as folder,
+            patch("lintmax_cpp.update.WORK", Path(folder)),
+            patch("lintmax_cpp.update.importlib.metadata.distribution", return_value=metadata),
+            patch("lintmax_cpp.update.shutil.which", return_value="/bin/uv"),
+            patch("lintmax_cpp.update.require") as run,
+            patch("lintmax_cpp.update.subprocess.run") as restart,
+        ):
+            self_update()
+            run.assert_called_once_with(
+                ["/bin/uv", "tool", "install", "--force", "--upgrade", "git+https://github.com/1qh/lintmax-cpp"],
+                Path(folder) / "cache",
+                timeout=600,
+            )
+            assert (Path(folder) / "cache/self-update").read_text() == "same\n"
+            restart.assert_not_called()
+
+    @staticmethod
     def test_pinned_source_floats_and_restarts() -> None:
         before = {
             "url": "https://github.com/1qh/lintmax-cpp",

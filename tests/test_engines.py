@@ -47,7 +47,7 @@ from lintmax_cpp.engine import run as engine_run
 from lintmax_cpp.gate import analyze, attempt, gate
 from lintmax_cpp.includes import compare_reports, includes
 from lintmax_cpp.preprocess import cached_source
-from lintmax_cpp.process import Failure, require
+from lintmax_cpp.process import WORK, Failure, require
 from lintmax_cpp.scope import Scope, discover, source_state
 from lintmax_cpp.toolchain import ensure_latest, qml_categories, tool_version
 
@@ -228,7 +228,14 @@ class FormattingTests(_EngineFixture):
             code = main(["check", str(self.root), "--build", str(self.build)])
         assert code == 0, errors.getvalue()
         assert output.getvalue() == "ok\n"
-        assert not errors.getvalue()
+        expected = json.loads((WORK / "cache/toolchain.json").read_text())
+        upstream = json.loads((WORK / "cache/upstream.json").read_text())
+        lag = [
+            f"{name} installer {version}; upstream {upstream[name]}"
+            for name, version in sorted(expected.items())
+            if tuple(map(int, upstream[name].split("."))) > tuple(map(int, version.split(".")))
+        ]
+        assert errors.getvalue() == ("lintmax-cpp: info: Homebrew release lag: " + " | ".join(lag) + "\n" if lag else "")
         sys.stdout.write(
             ("full gate: format defect red; check read-only; fix restores green; CLI prints one ok; coverage complete\n"),
         )

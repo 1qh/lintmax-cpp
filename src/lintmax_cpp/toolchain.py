@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
 from functools import cache
 from pathlib import Path
@@ -227,6 +228,29 @@ def verify_binaries(resolved: dict[str, str], expected: dict[str, str], cache: P
             raise Failure(msg)
 
 
+def installer_versions(inventory: dict[str, Any]) -> dict[str, str]:
+    msg = "Homebrew stable inventory incomplete or invalid"
+    versions: dict[str, str] = {}
+    for formula in inventory["formulae"]:
+        name, version = formula["name"], formula["versions"]["stable"]
+        if not isinstance(name, str) or not isinstance(version, str) or not version:
+            raise Failure(msg)
+        versions[name] = version
+    if set(versions) != set(FORMULAE):
+        raise Failure(msg)
+    return versions
+
+
+def report_upstream_lag(expected: dict[str, str], upstream: dict[str, str]) -> None:
+    lag = [
+        f"{name} installer {version}; upstream {upstream[name]}"
+        for name, version in sorted(expected.items())
+        if tuple(map(int, upstream[name].split("."))) > tuple(map(int, version.split(".")))
+    ]
+    if lag:
+        sys.stderr.write("lintmax-cpp: info: Homebrew release lag: " + " | ".join(lag) + "\n")
+
+
 def ensure_latest() -> dict[str, str]:
     brew = shutil.which("brew")
     if brew is None:
@@ -235,26 +259,33 @@ def ensure_latest() -> dict[str, str]:
     cache = WORK / "cache"
     cache.mkdir(parents=True, exist_ok=True)
     stamp = cache / "toolchain.json"
-    refresh = not stamp.exists() or time.time() - stamp.stat().st_mtime >= REFRESH_SECONDS
+    upstream_stamp = cache / "upstream.json"
+    refresh = not stamp.exists() or not upstream_stamp.exists() or time.time() - stamp.stat().st_mtime >= REFRESH_SECONDS
     expected = {} if refresh else json.loads(stamp.read_text())
     inventory = json.loads(require([brew, "info", "--json=v2", *FORMULAE], cache))
-    refresh = refresh or any(
-        expected.get(formula["name"]) != formula["versions"]["stable"]
-        or expected.get(formula["name"]) not in [entry["version"].split("_")[0] for entry in formula["installed"]]
-        for formula in inventory["formulae"]
+    refresh = (
+        refresh
+        or installer_versions(inventory) != expected
+        or any(
+            expected.get(formula["name"]) not in [entry["version"].split("_")[0] for entry in formula["installed"]]
+            for formula in inventory["formulae"]
+        )
     )
     if refresh:
         require([brew, "update"], cache, timeout=1200)
         require([brew, "install", *FORMULAE], cache, timeout=3600)
         require([brew, "upgrade", *FORMULAE], cache, timeout=3600)
         inventory = json.loads(require([brew, "info", "--json=v2", *FORMULAE], cache))
-        expected = latest()
+        expected = installer_versions(inventory)
+    upstream = latest() if refresh else json.loads(upstream_stamp.read_text())
     bins = [Path(require([brew, "--prefix", formula], cache).strip()) / "bin" for formula in FORMULAE]
     verify_packages(inventory, expected)
     resolved = resolve_tools(bins)
     verify_binaries(resolved, expected, cache)
     if refresh:
+        upstream_stamp.write_text(json.dumps(upstream, sort_keys=True) + "\n")
         stamp.write_text(json.dumps(expected, sort_keys=True) + "\n")
+    report_upstream_lag(expected, upstream)
     return resolved
 
 

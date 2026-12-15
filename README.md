@@ -31,7 +31,8 @@ Missing tools, failed refreshes, stale registry packages, invalid reports, and i
 | `lintmax-cpp version` | Package version. |
 | `lintmax-cpp rules` | Installed clang-tidy checks, QML categories, and stage policy. |
 
-Successful gates print exactly `ok` and exit 0. Failure prints findings to stderr and exits 1.
+Successful gates print exactly `ok` to stdout and exit 0. Failure prints findings to stderr and exits 1.
+An upstream release ahead of Homebrew produces one informational stderr line; it does not fail the gate.
 Argument errors exit 2. Introspection prints requested data.
 Native verdicts use a [content cache](docs/cache.md) beneath each project's gitignored `.work/lintmax-cpp/cache/`.
 Gate reports, temporary files, and refresh stamps live under `.work/` in a source checkout.
@@ -183,7 +184,11 @@ Tool documentation: [clang-tidy](https://clang.llvm.org/extra/clang-tidy/),
 ## Updates
 
 Tool refresh checks upstream releases and package registry versions at least daily.
-Package inventory changes invalidate the daily stamp immediately; refresh then verifies upstream releases and actual binaries again.
+Homebrew's installable stable versions govern package and binary checks for LLVM, cppcheck, IWYU, Qt Declarative, and Uncrustify.
+Upstream tags remain release information; versions Homebrew cannot install never become requirements.
+One stderr line lists every upstream release ahead of its installer; cached lookups retain that information between daily refreshes.
+Package inventory changes invalidate the daily stamp immediately; refresh updates, installs, upgrades, and verifies actual binaries against the refreshed registry.
+An installed package or binary behind that registry fails unless the upgrade brings it current.
 LLVM's current stable major supplies clang-tidy, clang-format, and clangd together.
 IWYU must match that major. Qt Declarative supplies qmllint and qmlformat together.
 Wildcard check selection and discovered QML categories inherit new rules automatically.
@@ -192,6 +197,7 @@ Scheduled CI installs the current gate checkout and refreshes tools daily; real-
 CI caches Homebrew downloads and refreshes the toolchain before every test run.
 Hosted CI uses macOS 26 on ARM because Homebrew's current stable tools require maintained bottle builders.
 Git-installed gates reinstall floating main through `uv tool install --force --upgrade` daily and restart when their commit changes.
+Python dependencies follow versions available to uv's installer; independent upstream tags cannot reject its successful resolution.
 Installation revision constraints cannot prevent forward updates.
 Local source installations run that checkout; scheduled CI always checks out the current gate.
 Missing self-update provenance, updater, or failed upgrade fails the gate.
@@ -207,11 +213,12 @@ Project configuration and inline suppressions cannot grant exceptions.
 
 ```sh
 uv sync
-uv run python -m unittest discover -s tests -v
+GH_TOKEN="$(gh auth token)" uv run python -m unittest discover -s tests -v
 uv run --with ty ty check src tests
 ```
 
 Tests execute real engines. Each tool receives a planted defect, red assertion, restoration by copy, and green assertion.
+Local proofs use an authenticated GitHub CLI credential for release lookups; hosted CI supplies `GH_TOKEN`.
 The style fixture fetches pinned upstream assets once and mirrors their transport locally; formatter rules and refusal assertions remain intact.
 Release controls execute the repository fixture by default because sibling working trees can change independently.
 `MSLITE_RELEASE_SCRIPT` selects external wiring; comparison reads its repository's committed `HEAD`.

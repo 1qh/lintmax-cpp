@@ -51,6 +51,7 @@ class ToolchainTests(unittest.TestCase):
             work = Path(folder)
             cache = work / "cache"
             cache.mkdir()
+            shutil.copyfile(WORK / "cache/upstream.json", cache / "upstream.json")
             stamp = cache / "toolchain.json"
             stamp.write_text(json.dumps(dict.fromkeys(expected, "0.0.0")))
             calls = []

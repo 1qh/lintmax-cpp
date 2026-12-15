@@ -1,7 +1,7 @@
 # Verification
 
 Scope: repository fixtures only. MuseScoreLite gating and publication remain outside this run.
-Lead owns commit and push. Candidate version: 0.1.17.
+Lead owns commit and push. Candidate version: 0.1.25.
 Compilation contracts, six argument adapters, and eight mutation controls: [compilation inputs](compilation.md).
 
 ## Policy
@@ -11,11 +11,16 @@ Every lint rule, source assertion, severity, scope requirement, and version chec
 The formatter runs before read-only validation.
 
 Toolchain stamps expire immediately when installed or registry package inventory differs.
-Refresh verifies upstream releases, package versions, and actual binaries.
+Refresh records upstream releases and verifies package versions and actual binaries against Homebrew's installable stable inventory.
+Upstream releases ahead of Homebrew produce one informational stderr line; successful stdout remains exactly `ok`.
+Python dependencies follow uv's available resolution through `--upgrade`; upstream tags impose no additional requirement.
 The stamp guard requires update, install, upgrade, and one upstream lookup after package drift.
 Guard: `tests/test_toolchain.py::ToolchainTests.test_package_drift_invalidates_fresh_stamp`.
-Kill-edit: replace `refresh = refresh or any(` with `refresh = refresh and any(` in a private source copy.
-Proof: `.work/run5-stamp-control.json`; red exits 1, copy restoration exits 0.
+Kill-edit: replace `or installer_versions(inventory) != expected` with `or False` in a private source copy.
+Guard: `tests/test_freshness.py::FreshnessTests.test_new_installer_version_requires_upgrade`.
+Proof: `.work/freshness-controls-*/verdict.json`; red exits 1, copy restoration exits 0.
+Five managed packages retain lag, installed-version, and refresh checks; all binaries retain independent version checks.
+Four additional mutations substitute upstream requirements, bypass installed checks, suppress lag information, or misreport installer-ahead versions.
 
 Release controls execute the repository fixture.
 External wiring selected through `MSLITE_RELEASE_SCRIPT` reads its repository's committed `HEAD`.

@@ -1,7 +1,7 @@
 # Verification
 
 Scope: repository fixtures only. MuseScoreLite gating and publication remain outside this run.
-Lead owns commit and push. Candidate version: 0.1.26.
+Lead owns commit and push. Candidate version: 0.1.27.
 Compilation contracts, six argument adapters, and eight mutation controls: [compilation inputs](compilation.md).
 
 ## Policy

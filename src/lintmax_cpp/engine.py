@@ -540,7 +540,14 @@ def diagnostic_entry(entry: dict[str, Any], standard: str) -> dict[str, Any]:
             continue
         else:
             args.append(arg)
-    diagnostics = ["-Weverything", "-Werror", "-ferror-limit=0"]
+    diagnostics = [
+        "-Weverything",
+        "-Werror",
+        "-ferror-limit=0",
+        "-Wno-missing-include-dirs",
+        "-Wno-missing-sysroot",
+        "-Wno-unused-command-line-argument",
+    ]
     if cxx:
         diagnostics = [f"-std={standard}", *diagnostics, "-Wno-c++98-compat", "-Wno-c++98-compat-pedantic"]
     position = args.index("--") if "--" in args else len(args)

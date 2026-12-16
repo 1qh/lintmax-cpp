@@ -47,7 +47,7 @@ from lintmax_cpp.engine import run as engine_run
 from lintmax_cpp.gate import analyze, attempt, gate
 from lintmax_cpp.includes import compare_reports, includes
 from lintmax_cpp.preprocess import cached_source
-from lintmax_cpp.process import WORK, Failure, require
+from lintmax_cpp.process import WORK, Failure, compiler_run, require
 from lintmax_cpp.scope import Scope, discover, source_state
 from lintmax_cpp.toolchain import ensure_latest, qml_categories, tool_version
 
@@ -1340,6 +1340,36 @@ class LanguageTests(_EngineFixture):
 
 
 class ScopeTests(_EngineFixture):
+    def test_command_warnings_preserve_source_errors(self) -> None:
+        for warning, flags in (
+            ("missing-include-dirs", ["-I", str(self.root / "absent")]),
+            ("missing-sysroot", ["-isysroot", str(self.root / "absent-sdk")]),
+            ("unused-command-line-argument", ["-L", str(self.root / "absent-library"), "-lunused"]),
+        ):
+            with self.subTest(warning=warning):
+                entry = diagnostic_entry(
+                    {"file": str(self.source), "arguments": [self.tools["clang++"], *flags, str(self.source)]},
+                    self.standard,
+                )
+                arguments = [*entry["arguments"], "-fsyntax-only"]
+                raw = [arg for arg in arguments if not arg.startswith("-Wno-")]
+                red = compiler_run(raw, self.root)
+                assert red.returncode != 0
+                assert warning in red.stderr, red.stderr
+                green = compiler_run(arguments, self.root)
+                assert green.returncode == 0, green.stderr
+                saved = self.root / "command-warning.saved"
+                shutil.copyfile(self.source, saved)
+                self.source.write_text('#warning "source defect"\n' + self.source.read_text())
+                try:
+                    source_red = compiler_run(arguments, self.root)
+                    assert source_red.returncode != 0
+                    assert "source defect" in source_red.stderr
+                finally:
+                    shutil.copyfile(saved, self.source)
+                restored = compiler_run(arguments, self.root)
+                assert restored.returncode == 0, restored.stderr
+
     def test_config_cannot_disable(self) -> None:
         (self.root / ".clang-tidy").write_text('Checks: "-*"\n')
         (self.root / ".clang-format").write_text("DisableFormat: true\n")
@@ -1420,8 +1450,9 @@ class ScopeTests(_EngineFixture):
         )
         require([self.tools["cmake"], "-S", str(self.root), "-B", str(self.build)], self.root)
         entries = [diagnostic_entry(entry, self.standard) for entry in database(self.scope, self.build)]
+        entries[0]["arguments"].extend(["-L", str(self.root / "missing-library"), "-lunused"])
         findings = tidy(self.scope, entries, self.tools, self.build, fix=False)
-        assert any(finding.rule == "clang-diagnostic-missing-include-dirs" for finding in findings), str(findings)
+        assert findings == [], str(findings)
         self.scope.base = "fixture-base"
         self.control(
             "clang-tidy",

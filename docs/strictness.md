@@ -73,6 +73,12 @@ error: 'long long' is incompatible with C++98 [-Werror,-Wc++98-compat-pedantic]
 ```
 
 Gate diagnostics use `-Wno-c++98-compat -Wno-c++98-compat-pedantic` after enabling every warning.
+Command-only warnings receive `-Wno-missing-include-dirs`, `-Wno-missing-sysroot`, and `-Wno-unused-command-line-argument`.
+These diagnose compilation arguments rather than source; all source warnings remain errors.
+Category definitions: [Clang diagnostic reference](https://clang.llvm.org/docs/DiagnosticsReference.html#wmissing-include-dirs).
+LLVM 23.1.7 control: valid `auto main() -> int { return 0; }` with `-I absent -L absent -lunused`.
+Strict compilation rejects these ignored paths; the diagnostic adapter accepts them while a planted null-pointer defect still fails clang-tidy.
+Evidence: `.work/run16-red.log` and `.work/run16-green.log`; re-audit these categories on every LLVM update.
 No project option grants another exception. Review both exceptions with each LLVM update.
 The Objective-C++ exception is version-bound; every other LLVM version restores the check before re-audit.
 Language applicability follows [native support](native-support.md#language-applicability); unsupported files never count as judged.

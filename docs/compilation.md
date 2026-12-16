@@ -1,6 +1,6 @@
 # Compilation inputs
 
-Candidate: 0.1.24. Scope: compilation entries, compiler arguments, repository fixtures.
+Candidate: 0.1.27. Scope: compilation entries, compiler arguments, repository fixtures.
 
 ## Entry contract
 
@@ -38,6 +38,9 @@ Both current and baseline IWYU runs use those stored arguments; baseline path ma
 Project warning errors remain errors, and semantic errors still block IWYU completion.
 
 Clang-tidy and compiler diagnostics retain the newest accepted standard and strict warnings.
+Command-only diagnostics do not judge source: missing include directories, missing sysroots, and unused command arguments remain excluded.
+Explicit include and library paths remain unchanged; missing required headers and every source diagnostic still fail.
+The real-engine scope control combines absent include and library paths with a planted source defect and copy restoration.
 Mixed-enum bitwise operations accepted under GNU C++17 become ill-formed under C++26, independently of `-Werror`.
 [Clang implements that language change](https://lists.llvm.org/pipermail/cfe-commits/Week-of-Mon-20231127/522115.html) through P2864R2.
 Controls: `tests/test_iwyu_diagnostics.py`; mutations cover standard selection, warning preservation, baseline mapping, and dependency hashes.

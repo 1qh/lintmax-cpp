@@ -27,7 +27,7 @@ class UpdateTests(unittest.TestCase):
             patch("lintmax_cpp.update.importlib.metadata.distribution", return_value=metadata),
             patch("lintmax_cpp.update.shutil.which", return_value="/bin/uv"),
             patch("lintmax_cpp.update.require") as run,
-            patch("lintmax_cpp.update.subprocess.run") as restart,
+            patch("lintmax_cpp.update.run") as restart,
         ):
             self_update()
             run.assert_called_once_with(
@@ -55,7 +55,9 @@ class UpdateTests(unittest.TestCase):
             patch("lintmax_cpp.update.importlib.metadata.distribution", side_effect=[old, new]),
             patch("lintmax_cpp.update.shutil.which", return_value="/bin/uv"),
             patch("lintmax_cpp.update.require") as run,
-            patch("lintmax_cpp.update.subprocess.run", return_value=Mock(returncode=0)) as restart,
+            patch("lintmax_cpp.update.run", return_value=Mock(returncode=0, stdout="ok\n", stderr="info\n")) as restart,
+            patch("lintmax_cpp.update.sys.stdout.write") as stdout,
+            patch("lintmax_cpp.update.sys.stderr.write") as stderr,
         ):
             with pytest.raises(SystemExit) as exited:
                 self_update()
@@ -67,9 +69,11 @@ class UpdateTests(unittest.TestCase):
             )
             restart.assert_called_once_with(
                 [sys.executable, "-m", "lintmax_cpp.cli", *sys.argv[1:]],
-                check=False,
+                Path.cwd(),
                 timeout=600,
             )
+            stdout.assert_called_once_with("ok\n")
+            stderr.assert_called_once_with("info\n")
             assert (Path(folder) / "cache/self-update").read_text() == "new\n"
 
     @staticmethod
@@ -85,7 +89,7 @@ class UpdateTests(unittest.TestCase):
             patch("lintmax_cpp.update.importlib.metadata.distribution", return_value=origin),
             patch("lintmax_cpp.update.shutil.which", return_value="/bin/uv"),
             patch("lintmax_cpp.update.require", side_effect=Failure("upgrade failed")),
-            patch("lintmax_cpp.update.subprocess.run") as restart,
+            patch("lintmax_cpp.update.run") as restart,
         ):
             with pytest.raises(Failure):
                 self_update()

@@ -3,8 +3,13 @@ from __future__ import annotations
 import os
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import TypedDict
+
+import psutil
+
+from .progress import CpuProgress, admitted
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 WORK = Path(
@@ -54,6 +59,19 @@ class FailureError(RuntimeError):
 Failure = FailureError
 
 
+def kill_tree(child: subprocess.Popen[str]) -> None:
+    try:
+        descendants = psutil.Process(child.pid).children(recursive=True)
+    except psutil.NoSuchProcess:
+        descendants = []
+    for descendant in reversed(descendants):
+        try:
+            descendant.kill()
+        except psutil.NoSuchProcess:
+            continue
+    child.kill()
+
+
 def run(
     args: list[str],
     cwd: Path,
@@ -62,16 +80,7 @@ def run(
     env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(
-            args,
-            cwd=cwd,
-            input=data,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-            env=env,
-        )
+        return progress_run(args, cwd, data, timeout, env)
     except subprocess.TimeoutExpired as error:
         with tempfile.NamedTemporaryFile(
             encoding="utf-8",
@@ -85,11 +94,67 @@ def run(
             for output in (error.stdout, error.stderr):
                 if output is not None:
                     artifact.write(output.decode(errors="replace"))
-        msg = f"{args[0]}: timeout after {timeout}s; analysis incomplete; log: {artifact.name}"
+        msg = f"{args[0]}: no CPU progress; timeout after {timeout}s; analysis incomplete; log: {artifact.name}"
         raise Failure(msg) from error
-    except OSError as error:
+    except (OSError, psutil.Error, ValueError) as error:
         msg = f"{args[0]}: {error}"
         raise Failure(msg) from error
+
+
+def communicate_progress(
+    child: subprocess.Popen[str],
+    args: list[str],
+    data: str | None,
+    timeout: int,
+) -> subprocess.CompletedProcess[str] | None:
+    progress = CpuProgress(psutil.Process(child.pid), timeout)
+    pending = data
+    while True:
+        try:
+            stdout, stderr = child.communicate(pending, timeout=min(1, timeout / 4))
+            return subprocess.CompletedProcess(args, child.returncode, stdout, stderr)
+        except subprocess.TimeoutExpired:
+            pending = None
+            if not progress.expired() or child.poll() is not None:
+                continue
+            retry = progress.runnable and not admitted()
+            kill_tree(child)
+            stdout, stderr = child.communicate()
+            if not retry:
+                raise subprocess.TimeoutExpired(args, timeout, stdout.encode(), stderr.encode()) from None
+            return None
+
+
+def progress_run(
+    args: list[str],
+    cwd: Path,
+    data: str | None,
+    timeout: int,
+    env: dict[str, str] | None,
+) -> subprocess.CompletedProcess[str]:
+    if timeout <= 0:
+        msg = "CPU progress window must be positive"
+        raise ValueError(msg)
+    while True:
+        with subprocess.Popen(
+            args,
+            cwd=cwd,
+            stdin=subprocess.PIPE if data is not None else None,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        ) as child:
+            try:
+                result = communicate_progress(child, args, data, timeout)
+                if result is not None:
+                    return result
+            finally:
+                if child.poll() is None:
+                    kill_tree(child)
+                    child.communicate()
+        while not admitted():
+            time.sleep(0.1)
 
 
 def require(

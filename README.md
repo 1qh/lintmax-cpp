@@ -131,6 +131,10 @@ IWYU attempts every context with bounded concurrency; one failure cannot hide la
 Native stages run in sequence; each pool uses measured idle capacity with one core reserved.
 The dependency scanner uses that same idle-core policy before native analysis.
 Missing CPU metadata fails the gate. [Resource guards](docs/resources.md) cover every native worker site.
+
+Child deadlines measure CPU progress across each process tree; continued work extends the progress window.
+Starved attempts retry after idle-core admission; stalled children fail with retained output and a named reason.
+
 Upstream style runs first. Unit and visual tests remain mandatory release gates outside this static gate.
 Upstream style owns layout on exactly the files it judges, including touched files without surviving changed lines.
 MuseScore's upstream stage judges C++ and headers; QML remains subject to qmlformat.

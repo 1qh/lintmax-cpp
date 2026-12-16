@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import psutil
 
 from .process import Failure
+from .progress import idle_capacity
 
 PERCENT = 100
 
@@ -27,5 +28,5 @@ def parallelism() -> Parallelism:
     if not math.isfinite(busy) or not 0 <= busy <= PERCENT:
         msg = "cannot determine idle native CPUs"
         raise Failure(msg)
-    idle = max(1, math.floor(cpus * (1 - busy / PERCENT)) - 1)
+    idle = max(1, idle_capacity(cpus, busy))
     return Parallelism(1, idle, idle)

@@ -12,7 +12,51 @@ from lintmax_cpp.parallel import parallelism
 from lintmax_cpp.process import Failure
 
 
+def rounded_ratio(node: ast.AST) -> bool:
+    if not isinstance(node, ast.BinOp) or not isinstance(node.op, ast.Sub):
+        return False
+    return (
+        isinstance(node.left, ast.Constant)
+        and node.left.value == 1
+        and isinstance(node.right, ast.BinOp)
+        and isinstance(node.right.op, ast.Div)
+    )
+
+
+def floor_call(node: ast.Call) -> bool:
+    if isinstance(node.func, ast.Attribute):
+        return node.func.attr == "floor"
+    return isinstance(node.func, ast.Name) and node.func.id == "floor"
+
+
 class ParallelTests(unittest.TestCase):
+    @staticmethod
+    def test_native_capacity_rejects_rounded_products() -> None:
+        package = Path(lintmax_cpp.__file__).parent
+        found = 0
+        for path in sorted(package.rglob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text())):
+                if not isinstance(node, ast.Call) or not floor_call(node) or not node.args:
+                    continue
+                found += 1
+                product = node.args[0]
+                if not isinstance(product, ast.BinOp) or not isinstance(product.op, ast.Mult):
+                    continue
+                assert not any(rounded_ratio(value) for value in (product.left, product.right)), (
+                    f"{path}:{node.lineno}: rounded ratio loses whole idle cores"
+                )
+        assert found >= 1
+
+    @staticmethod
+    def test_idle_capacity_preserves_whole_core_boundaries() -> None:
+        with (
+            patch("lintmax_cpp.parallel.os.cpu_count", return_value=20),
+            patch("lintmax_cpp.parallel.psutil.cpu_percent", return_value=80),
+        ):
+            budget = parallelism()
+        assert budget.contexts == 3
+        assert budget.scanner == 3
+
     def test_combined_native_budget(self) -> None:
         for cpus in (1, 2, 3, 4, 8, 10, 16, 24, 128):
             with (

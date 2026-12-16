@@ -3,11 +3,11 @@ from __future__ import annotations
 import importlib.metadata
 import json
 import shutil
-import subprocess
 import sys
 import time
+from pathlib import Path
 
-from .process import WORK, Failure, require
+from .process import WORK, Failure, require, run
 
 REFRESH_SECONDS = 86400
 
@@ -42,5 +42,7 @@ def self_update() -> None:
     after = json.loads(updated)["vcs_info"]["commit_id"]
     stamp.write_text(str(after) + "\n")
     if after != before:
-        restarted = subprocess.run([sys.executable, "-m", "lintmax_cpp.cli", *sys.argv[1:]], check=False, timeout=600)
+        restarted = run([sys.executable, "-m", "lintmax_cpp.cli", *sys.argv[1:]], Path.cwd(), timeout=600)
+        sys.stdout.write(restarted.stdout)
+        sys.stderr.write(restarted.stderr)
         raise SystemExit(restarted.returncode)

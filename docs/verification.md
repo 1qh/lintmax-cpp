@@ -1,7 +1,7 @@
 # Verification
 
 Scope: repository fixtures only. MuseScoreLite gating and publication remain outside this run.
-Lead owns commit and push. Candidate version: 0.1.25.
+Lead owns commit and push. Candidate version: 0.1.26.
 Compilation contracts, six argument adapters, and eight mutation controls: [compilation inputs](compilation.md).
 
 ## Policy
@@ -67,7 +67,7 @@ HTTP transport accepts explicit HTTP or HTTPS schemes and closes responses and c
 Redirects allow five hops within one 60-second deadline; every hop scopes credentials to GitHub's HTTPS API.
 Real upstream lookup: `.work/run5-live-latest.json`; redirect controls: `.work/run5-redirect-tests.log`.
 
-Self-update runs the new interpreter with a bounded wait and propagates its exit status.
+Self-update runs the new interpreter with a CPU progress window and propagates its output and exit status.
 
 Changed files and changed lines: `.work/run6-changes.json`; tracked source patch: `.work/run6-review.patch`.
 Superseded proof paths, lint counts, and source positions: `.work/run5-verification-triage.json`.

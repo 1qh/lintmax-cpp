@@ -644,7 +644,7 @@ def tidy_unit(
     try:
         result = tidy_execute(job, tools, folder, line_filter, language)
         validate_tidy_removals(result[0], result[1], scope)
-    except (Failure, OSError) as error:
+    except (Failure, OSError, ValueError, KeyError, TypeError) as error:
         return job[1], folder / f"tidy-unit-{job[0]}" / "fixes.yaml", Failure(str(error))
     else:
         return result
@@ -717,6 +717,41 @@ def validate_tidy_removals(entry: dict[str, Any], exported: Path, scope: Scope |
     exported.write_text(yaml.safe_dump(payload), encoding="utf-8")
 
 
+def tidy_location(diagnostic: dict[str, Any], entry: dict[str, Any]) -> tuple[Path, int]:
+    message = diagnostic["DiagnosticMessage"]
+    notes = diagnostic.get("Notes", [])
+    for index, note in enumerate(notes):
+        if str(note.get("Message", "")).startswith("expanded from macro"):
+            definitions = {
+                (item.get("FilePath"), item.get("FileOffset"))
+                for item in notes
+                if str(item.get("Message", "")).startswith("expanded from")
+            }
+            candidates = [
+                candidate
+                for candidate in [message, *notes[:index]]
+                if (candidate.get("FilePath"), candidate.get("FileOffset")) not in definitions
+            ]
+            message = next(
+                (candidate for candidate in candidates if candidate.get("FilePath")),
+                {},
+            )
+            break
+    name = message.get("FilePath")
+    offset = message.get("FileOffset")
+    if not name or not isinstance(offset, int) or offset < 0:
+        msg = f"unattributable diagnostic location: {diagnostic['DiagnosticName']}"
+        raise Failure(msg)
+    path = Path(name)
+    if not path.is_absolute():
+        path = Path(entry["directory"]) / path
+    path = path.resolve()
+    if not path.is_file() or offset > path.stat().st_size:
+        msg = f"unattributable diagnostic location: {path}:{offset}"
+        raise Failure(msg)
+    return path, line_at(path, offset)
+
+
 @dataclass
 class TidyAnalysis:
     scope: Scope
@@ -726,19 +761,7 @@ class TidyAnalysis:
 
     def collect(self, diagnostic: dict[str, Any], entry: dict[str, Any]) -> None:
         message = diagnostic["DiagnosticMessage"]
-        path = Path(message.get("FilePath", ""))
-        if not path.is_absolute():
-            path = Path(entry["directory"]) / path
-        path = path.resolve()
-        if not path.is_file():
-            if diagnostic["DiagnosticName"] == "clang-diagnostic-error":
-                self.findings.append(failure("clang-tidy", message["Message"]))
-            elif self.scope.base is None:
-                self.findings.append(
-                    Finding("clang-tidy", entry["file"], 0, diagnostic["DiagnosticName"], message["Message"]),
-                )
-            return
-        number = line_at(path, int(message.get("FileOffset", 0)))
+        path, number = tidy_location(diagnostic, entry)
         if not self.scope.contains(path, number):
             if diagnostic["DiagnosticName"] == "clang-diagnostic-error":
                 self.findings.append(failure("clang-tidy", f"analysis blocked at {path}:{number}: {message['Message']}"))
@@ -784,7 +807,11 @@ class TidyAnalysis:
             return False
         complete = self.completeness(entry, result, diagnostics)
         for diagnostic in diagnostics:
-            self.collect(diagnostic, entry)
+            try:
+                self.collect(diagnostic, entry)
+            except (Failure, OSError, ValueError, KeyError, TypeError) as error:
+                self.findings.append(failure("clang-tidy", f"{entry['file']}: {error}"))
+                complete = False
         return complete
 
     def completeness(
@@ -863,11 +890,14 @@ def tidy(
             enumerate(entries),
         )
         for index, (entry, exported, result) in enumerate(results):
-            judged = analysis.consume(entry, exported, result)
-            if judged and isinstance(result, CompletedProcess):
-                cache_tidy(entry, exported, result)
-            if judged and completed is not None:
-                completed.add(index)
+            try:
+                judged = analysis.consume(entry, exported, result)
+                if judged and isinstance(result, CompletedProcess):
+                    cache_tidy(entry, exported, result)
+                if judged and completed is not None:
+                    completed.add(index)
+            except (Failure, OSError, ValueError, KeyError, TypeError) as error:
+                analysis.findings.append(failure("clang-tidy", f"{entry['file']}: {error}"))
     return analysis.apply()
 
 

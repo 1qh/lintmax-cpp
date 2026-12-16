@@ -1,7 +1,7 @@
 # Verification
 
 Scope: repository fixtures only. MuseScoreLite gating and publication remain outside this run.
-Lead owns commit and push. Candidate version: 0.1.27.
+Lead owns commit and push. Candidate version: 0.1.28.
 Compilation contracts, six argument adapters, and eight mutation controls: [compilation inputs](compilation.md).
 
 ## Policy
@@ -33,13 +33,15 @@ Proof: `.work/run4-release-snapshot-control.log`; divergent working source stays
 
 | Check | Evidence | Status |
 | - | - | - |
-| lintmax-py fix | `.work/run6-fix.log` | Exit 0; exactly `ok`. |
-| lintmax-py check | `.work/run6-check.log` | Exit 0; exactly `ok`. |
-| Python types | `.work/run6-types-final.log` | Exit 0; all checks pass. |
+| lintmax-py fix | `.work/run17/fix-verified.log` | Exit 0; exactly `ok`. |
+| lintmax-py check | `.work/run17/check.log` | Exit 0; exactly `ok`. |
+| Python types | `.work/run17/types-final.log` | Exit 0; all checks pass. |
 | Shell sweep | `.work/run6-shell-sweep.log` | Exit 0; 144 scripts; zero reviewed exceptions. |
 | README claims | `.work/run6-claim-readme.log` | All 77 atoms survive. |
 | Language applicability | `.work/run5-applicability-verified.log` | Exit 0; compiler and every applicable analyzer complete. |
-| Full fixture suite | `.work/run6-tests.log` | Exit 0; 86 tests; zero failures or skips. |
+| Full fixture suite | `.work/run17/suite.log` | Exit 0; 161 tests; zero failures or skips. |
+| Macro and context controls | `.work/run17/controls-verified.log` | Exit 0; four tests; combined inventory 162 unique tests. |
+| Attribution mutations | `.work/run17/mutations-v2/` | Two planted defects exit 1; copy restorations exit 0. |
 
 The engine tests retain 58 test names and 203 assertions.
 Cppcheck 2.23.0's audited C/C++ support limit lives in `docs/native-support.md`; unknown versions attempt the full language scope.

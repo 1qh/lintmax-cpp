@@ -29,6 +29,10 @@ Upstream retains layout ownership on the files it judges; uncovered QML still re
 ## Analyzers
 
 Clang-tidy, Cppcheck, and qmllint retain findings only at changed source locations.
+Clang macro diagnostics use expansion sites; spelling locations inside upstream definitions cannot claim ownership of unchanged invocations.
+An empty primary location uses the invocation note preceding macro expansion notes.
+Unattributable locations remain named tool failures; later diagnostics and contexts still run.
+Each context retains its input database, exported report, and output log for reproduction.
 Their replacements require every affected source line in scope.
 IWYU receives `--verbose=3` because native use diagnostics identify the source locations requiring declarations and includes.
 Include removals require a changed include line.

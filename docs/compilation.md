@@ -1,6 +1,6 @@
 # Compilation inputs
 
-Candidate: 0.1.27. Scope: compilation entries, compiler arguments, repository fixtures.
+Candidate: 0.1.28. Scope: compilation entries, compiler arguments, repository fixtures.
 
 ## Entry contract
 
@@ -38,6 +38,7 @@ Both current and baseline IWYU runs use those stored arguments; baseline path ma
 Project warning errors remain errors, and semantic errors still block IWYU completion.
 
 Clang-tidy and compiler diagnostics retain the newest accepted standard and strict warnings.
+Macro diagnostic ownership follows [expansion locations](fork-scope.md#analyzers); missing locations fail without stopping sibling contexts.
 Command-only diagnostics do not judge source: missing include directories, missing sysroots, and unused command arguments remain excluded.
 Explicit include and library paths remain unchanged; missing required headers and every source diagnostic still fail.
 The real-engine scope control combines absent include and library paths with a planted source defect and copy restoration.

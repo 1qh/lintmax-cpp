@@ -45,7 +45,7 @@ def apple_mapping(root: Path, executable: str, *, cxx: bool) -> Path:
         mapping = directory / "apple-libc.imp"
         if not mapping.exists():
             with tempfile.TemporaryDirectory(prefix="apple-mapgen-") as temporary:
-                output = require([sys.executable, str(script), str(root)], Path(temporary))
+                output = require([sys.executable, "-I", str(script), str(root)], Path(temporary))
             if '"include"' not in output:
                 msg = f"empty IWYU Apple libc mapping: {root}"
                 raise Failure(msg)

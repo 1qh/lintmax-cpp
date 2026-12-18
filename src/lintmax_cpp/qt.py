@@ -105,7 +105,7 @@ def generated_mapping(core: Path, executable: str, version: str) -> Path:
             mapping = directory / "qt.imp"
             if not mapping.exists():
                 directory.mkdir(parents=True, exist_ok=True)
-                output = require([sys.executable, str(script), str(headers)], directory)
+                output = require([sys.executable, "-I", str(script), str(headers)], directory)
                 payload = json.loads("\n".join(line for line in output.splitlines() if not line.startswith("#")))
                 if not isinstance(payload, list) or not payload:
                     msg = f"empty IWYU Qt mapping: {core}"

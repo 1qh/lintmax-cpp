@@ -118,7 +118,9 @@ Models load from the managed installation inside a private analysis directory; p
 
 LLVM's dependency scanner reads every CMake compilation context with the diagnostic language standard.
 Each scan resolves repeated dependency paths once and retains its raw report plus cache metrics.
-Every context reaching changed headers or containing changed source enters all three C++ analyzers.
+Changed sources retain their contexts; header configurations receive a deterministic covering set for clang-tidy and IWYU.
+Cppcheck retains every affected context for whole-program checks.
+Selection records changed lines, emitted lines, and lines without emitted tokens in [coverage artifacts](docs/context-cover.md).
 Missing changed sources and headers unreachable from every compilation context fail.
 Every selected compilation context must finish before its files count as judged.
 The warning-prefix control requires changed defects remain visible after 30 upstream warnings.
@@ -157,6 +159,8 @@ Applicable native failures fail analysis; [native support](docs/native-support.m
 
 Live registry and release checks: 2026-12-11. Versions below record research; runtime versions float.
 Every job compares two maintained engines or records maintenance limits.
+Context scan inventory checked 2026-12-18: LLVM 23.1.8 upstream, released 2026-12-15; Homebrew offers 23.1.7, released 2026-12-02.
+The installer version governs execution; upstream lag remains informational.
 
 | Job | Pick, newest stable release | Alternative, newest release | Reason |
 | - | - | - | - |
@@ -168,6 +172,7 @@ Every job compares two maintained engines or records maintenance limits.
 | QML format | Qt qmlformat 6.12.1, 2026-11-24 | qmlfmt 1.1.4, 2023-03-29 | Qt maintains parser and formatter together. qmlfmt's latest repository push is 2025-06-09; release cadence trails Qt. |
 | Suppression tokens | Pygments 2.21.0, 2026-08-17 | tree-sitter-language-pack 2.1.0, 2026-12-08 | Both support C++ and QML. Lexing suffices for comments and pragmas; Pygments avoids parser downloads. |
 | Include coverage | LLVM clang-scan-deps 23.1.7, 2026-12-02 | LLVM compiler `-M`, same release | Shared scanning visits every context and records includes. Separate driver probes repeat preprocessing. |
+| Header configurations | LLVM pp-trace callbacks with Clang `PreprocessOnlyAction` plus expanded output 23.1.8, 2026-12-15 | Clang `-frewrite-includes` and default pp-trace AST action, same release | Callbacks preserve active directives and evaluated branches. Rewritten text retains disabled branches and unexpanded macros. The default AST action rejects unrelated semantic errors. |
 
 Release sources: [LLVM](https://github.com/llvm/llvm-project/releases/latest),
 [GCC](https://gcc.gnu.org/gcc-16/), [cppcheck](https://github.com/danmar/cppcheck/releases/latest),
@@ -179,6 +184,7 @@ Lexer sources: [Pygments registry](https://pypi.org/pypi/Pygments/json),
 cppcheck's GitHub release date precedes its 2026-09-20 distribution listing; GitHub release timestamp governs this table.
 
 Tool documentation: [clang-tidy](https://clang.llvm.org/extra/clang-tidy/),
+[pp-trace](https://clang.llvm.org/extra/pp-trace.html),
 [clang-format](https://clang.llvm.org/docs/ClangFormat.html),
 [cppcheck](https://cppcheck.sourceforge.io/manual.pdf),
 [IWYU](https://github.com/include-what-you-use/include-what-you-use/blob/master/docs/IWYUManual.md),

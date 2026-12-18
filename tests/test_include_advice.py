@@ -208,7 +208,7 @@ class IncludeAdviceTests(unittest.TestCase):
             self.entry["file"] = str(self.source)
             self.entry["arguments"] = [self.tools["clang++"], "-x", "c++", "--", name]
             assert compiler_args(self.entry) == ["-x", "c++", "--", name]
-            assert preprocess_arguments(self.entry["arguments"])[-2:] == ["--", name]
+            assert preprocess_arguments(self.entry["arguments"], Path(self.entry["directory"]))[-2:] == ["--", name]
             assert syntax_arguments(self.entry)[-2:] == ["--", name]
             assert diagnostic_entry(self.entry, "c++2c")["arguments"][-2:] == ["--", name]
             assert scanner_entries([self.entry], self.tools)[0]["arguments"][-2:] == ["--", name]
@@ -331,14 +331,17 @@ class IncludeAdviceMutationTests(unittest.TestCase):
             ),
             "iwyu-terminator": (
                 "includes.py",
-                'if arg == "--":',
-                "if False:",
+                "return original[1:]",
+                'return [argument for argument in original[1:] if argument != "--"]',
                 "test_compiler_trials_preserve_argument_terminators",
             ),
             "preprocess-terminator": (
                 "preprocess.py",
-                'if argument == "--":',
-                "if False:",
+                'return [original[0], "-E", "-fdirectives-only", *original[1:]]',
+                (
+                    'return [original[0], "-E", "-fdirectives-only", '
+                    '*[argument for argument in original[1:] if argument != "--"]]'
+                ),
                 "test_compiler_trials_preserve_argument_terminators",
             ),
             "diagnostic-terminator": (
@@ -355,8 +358,11 @@ class IncludeAdviceMutationTests(unittest.TestCase):
             ),
             "scanner-terminator": (
                 "dependencies.py",
-                'end = original.index("--") if "--" in original else len(original)',
-                "end = len(original)",
+                'original = read_arguments(entry["arguments"], Path(entry["directory"]))',
+                (
+                    'original = [argument for argument in read_arguments(entry["arguments"], '
+                    'Path(entry["directory"])) if argument != "--"]'
+                ),
                 "test_compiler_trials_preserve_argument_terminators",
             ),
             "preamble": (

@@ -14,6 +14,7 @@ from .cache import (
     context_directory,
     context_identity,
     digest,
+    executable_digest,
     file_digest,
     input_digest,
     locked,
@@ -21,9 +22,10 @@ from .cache import (
     validate_inputs,
     write_result,
 )
-from .dependencies import compiler_dependencies
+from .dependencies import compiler_dependencies, needs_native_command
 from .process import WORK, Failure
 from .process import compiler_run as run
+from .read_mode import parser_identity, read_arguments
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -99,20 +101,9 @@ def modeled_roots(entry: dict[str, Any]) -> frozenset[Path]:
     return frozenset(roots)
 
 
-def preprocess_arguments(original: list[str]) -> list[str]:
-    arguments = []
-    skip = False
-    for index, argument in enumerate(original[1:], 1):
-        if argument == "--":
-            arguments.extend(original[index:])
-            break
-        if skip:
-            skip = False
-        elif argument in {"-o", "-MF", "-MT", "-MQ"}:
-            skip = True
-        elif argument not in {"-c", "-MD", "-MMD", "-Weverything", "-Werror"}:
-            arguments.append(argument)
-    return [original[0], "-E", "-fdirectives-only", *arguments]
+def preprocess_arguments(original: list[str], directory: Path) -> list[str]:
+    original = read_arguments(original, directory, relaxed=True)
+    return [original[0], "-E", "-fdirectives-only", *original[1:]]
 
 
 def retain_source(
@@ -160,13 +151,13 @@ def cppcheck_source(
     policy: PreprocessPolicy,
 ) -> dict[str, Any]:
     folder.mkdir(exist_ok=True)
-    command = preprocess_arguments(entry["arguments"])
+    command = preprocess_arguments(entry["arguments"], Path(entry["directory"]))
     result = run(command, Path(entry["directory"]))
     (folder / "compiler.stderr.log").write_text(result.stderr)
     if result.returncode:
         msg = f"{entry['file']}: preprocessing exit {result.returncode}: {result.stderr}"
         raise Failure(msg)
-    command_identity = {key: value for key, value in entry.items() if key != "lintmax-cache"}
+    command_identity = {key: value for key, value in entry.items() if not key.startswith("lintmax-")}
     stem = "unit-" + digest(command_identity) if "lintmax-cache" in entry else "unit"
     source = folder / (stem + (".c" if Path(entry["file"]).suffix in {".c", ".m"} else ".cpp"))
     with source.open("w") as output:
@@ -210,8 +201,14 @@ def cached_source(
     canonical: Callable[[str, str], Path],
     policy: PreprocessPolicy,
 ) -> dict[str, Any]:
+    arguments = preprocess_arguments(entry["arguments"], Path(entry["directory"]))
     if "lintmax-cache" in entry:
-        dependencies = compiler_dependencies(entry, preprocess_arguments(entry["arguments"]))
+        resolved: dict[str, Any] = {}
+        dependencies = (
+            compiler_dependencies(entry, arguments, resolved=resolved)
+            if needs_native_command(arguments)
+            else compiler_dependencies(entry, arguments)
+        )
         fingerprints = {path: policy.fingerprint(Path(path)) for path in dependencies}
         metadata = entry["lintmax-cache"]
         entry = {
@@ -220,8 +217,15 @@ def cached_source(
                 **metadata,
                 "identity": context_identity(
                     {
-                        "context": metadata["identity"],
-                        "volatile": time.time_ns() if any(value[1] for value in fingerprints.values()) else None,
+                        "file": entry["file"],
+                        "directory": entry["directory"],
+                        "compiler": executable_digest(arguments[0], Path(entry["directory"])),
+                        "arguments": arguments,
+                        **({"resolved-command": resolved} if needs_native_command(arguments) else {}),
+                        "volatile": time.time_ns()
+                        if any(value[1] for value in fingerprints.values())
+                        or any(token in str([arguments, resolved]) for token in ("__DATE__", "__TIME__", "__TIMESTAMP__"))
+                        else None,
                     },
                     {path: value[0] for path, value in fingerprints.items()},
                 ),
@@ -229,7 +233,18 @@ def cached_source(
                 "digests": {path: value[0] for path, value in fingerprints.items()},
             },
         }
-    cached = context_directory(entry, "preprocess", entry["arguments"][0], sorted(policy.modeled_macros))
+    retained = policy.changed & frozenset(entry.get("lintmax-cache", {}).get("dependencies", policy.changed))
+    cached = context_directory(
+        entry,
+        "preprocess",
+        entry["arguments"][0],
+        {
+            "root": str(root),
+            "modeled_macros": sorted(policy.modeled_macros),
+            "changed": sorted(retained),
+            "parser": parser_identity(),
+        },
+    )
     if cached is None:
         return cppcheck_source(root, entry, folder, canonical, policy=policy)
     with locked(cached):

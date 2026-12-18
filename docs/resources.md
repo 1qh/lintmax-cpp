@@ -9,7 +9,13 @@ Missing or invalid CPU metadata fails; project settings cannot replace the budge
 
 Capacity subtracts busy percent before multiplication because whole-core boundaries must survive floating-point rounding.
 
-Seven sites use this policy: five worker pools, Cppcheck's job flag, and the dependency scanner's job flag.
+Context pools resample idle capacity after each bounded batch because host load changes during long stages.
+Each batch submits at most its measured capacity.
+Pools retain their capacity while the measurement stays unchanged.
+Replacement drains the old batch and closes its pool before creating the new one.
+Results stream in input order; empty input samples nothing.
+
+Nine sites use this policy: seven pools, Cppcheck's job flag, and the dependency scanner's job flag.
 Rules, severity, file scope, compilation contexts, and native completion requirements remain unchanged.
 Real-engine controls require complete coverage with CPU budgets of one, two, and ten.
 The twelve-context control observes nine simultaneous native calls on ten idle cores.
@@ -17,6 +23,7 @@ Source guards reject fixed or default worker counts, including aliased new pools
 Mutation controls restore source by copy before the green run.
 
 Guards: `tests/test_parallel.py` and `test_real_native_concurrency_uses_shared_budget` in `tests/test_engines.py`.
+Adaptive batch controls: `tests/test_ordered_map.py`.
 `tests/test_parallel_mutations.py` plants five CPU defects and two style I/O defects in private copies.
 Each assertion must fail on its defect.
 Every copy restoration must pass the same real-engine or source guard; missing and skipped tests fail.

@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, Unpack
 
 from .cache import cache_root, context_identity, executable_digest, input_digest
-from .dependencies import affected
+from .context_cover import covering_indices
+from .dependencies import affected, prepare_contexts
 from .engine import (
     TOOL_LANGUAGE_DOCS,
     Finding,
@@ -26,8 +27,9 @@ from .engine import (
     tidy,
     upstream_style,
 )
-from .includes import includes
+from .includes import includes, iwyu_arguments
 from .parallel import parallelism
+from .preprocess import preprocess_arguments
 from .process import WORK, Failure
 from .qt import generated_mapping
 from .scope import CPP, QML, Scope, discover, source_state
@@ -61,6 +63,22 @@ def attempt(tool: str, action: Callable[[], list[Finding]]) -> list[Finding]:
         return [failure(tool, error)]
 
 
+def native_commands(entries: list[dict[str, Any]], tools: dict[str, str]) -> dict[str, list[list[str]]]:
+    def commands(entry: dict[str, Any]) -> tuple[list[str], list[str]]:
+        return (
+            [
+                tools["include-what-you-use"],
+                "-E",
+                "-fdirectives-only",
+                *iwyu_arguments(entry, tools["include-what-you-use"]),
+            ],
+            preprocess_arguments(entry["arguments"], Path(entry["directory"])),
+        )
+
+    rows = prepare_contexts(entries, commands)
+    return {"IWYU": [row[0] for row in rows], "cppcheck": [row[1] for row in rows]}
+
+
 @dataclass
 class Analysis:
     scope: Scope
@@ -71,12 +89,15 @@ class Analysis:
     artifacts: Path = field(default_factory=lambda: Path(tempfile.mkdtemp(prefix="analysis-", dir=WORK)))
     completed: dict[str, set[int]] = field(default_factory=lambda: {name: set() for name in NATIVE_STAGES})
     applicable: dict[str, set[int]] = field(default_factory=lambda: {name: set() for name in NATIVE_STAGES})
+    language_applicable: dict[str, set[int]] = field(default_factory=dict)
     dependency_rows: list[dict[str, Any]] = field(default_factory=list)
     style_files: set[str] = field(default_factory=set)
     findings: list[Finding] = field(default_factory=list)
     capability_failures: dict[str, Finding] = field(default_factory=dict)
     entries: list[dict[str, Any]] = field(default_factory=list)
     languages: list[str] = field(default_factory=list)
+    context_totals: dict[str, int] = field(default_factory=dict)
+    iwyu_dependencies: dict[int, set[str]] = field(default_factory=dict)
 
     def initialize_coverage(self) -> None:
         if self.coverage is None:
@@ -134,12 +155,33 @@ class Analysis:
         compilers = {entry["arguments"][0]: Path(entry["directory"]) for entry in entries}
         standards = {compiler: newest_standard(compiler, directory) for compiler, directory in compilers.items()}
         diagnostic_entries = [diagnostic_entry(entry, standards[entry["arguments"][0]]) for entry in entries]
-        self.entries, _covered = affected(self.scope, diagnostic_entries, self.tools, self.artifacts)
+        own_commands = native_commands(diagnostic_entries, self.tools)
+        self.entries, _covered = affected(self.scope, diagnostic_entries, self.tools, self.artifacts, own_commands)
         self.dependency_rows = json.loads((self.artifacts / "dependency-coverage.json").read_text())
         self.languages = [row["language"] for row in self.dependency_rows]
         self.prepare_cache()
-        self.applicable["clang-tidy"] = set(range(len(self.entries)))
+        selected = covering_indices(
+            self.scope,
+            self.entries,
+            self.dependency_rows,
+            self.tools,
+            self.artifacts,
+            applicable={row["context"] for row in self.dependency_rows if row["judged"]},
+        )
+        self.applicable["clang-tidy"] = selected
         self.resolve_capabilities()
+        self.context_totals = {name: len(indices) for name, indices in self.applicable.items()}
+        self.context_totals["clang-tidy"] = sum(bool(row["judged"]) for row in self.dependency_rows)
+        self.applicable["IWYU"] = covering_indices(
+            self.scope,
+            self.entries,
+            self.dependency_rows,
+            self.tools,
+            self.artifacts,
+            applicable=self.applicable["IWYU"],
+            report_name="context-cover-IWYU.json",
+            original_diagnostics=True,
+        )
         self.native_coverage()
 
     def prepare_cache(self) -> None:
@@ -153,12 +195,6 @@ class Analysis:
             identity = context_identity(
                 {
                     **entry,
-                    "scope": {
-                        name: spans
-                        for name, spans in self.scope.lines.items()
-                        if str(self.scope.root / name) in row["dependencies"]
-                    },
-                    "base": self.scope.base,
                     "compiler": executable_digest(entry["arguments"][0], Path(entry["directory"])),
                     "resolved-command": row["command"],
                     "volatile": time.time_ns()
@@ -179,6 +215,8 @@ class Analysis:
         for name, binary in (("cppcheck", "cppcheck"), ("IWYU", "include-what-you-use")):
             try:
                 self.applicable[name] = applicable_contexts(name, self.tools[binary], self.languages)
+                self.language_applicable[name] = self.applicable[name].copy()
+                self.applicable[name] &= {row["context"] for row in self.dependency_rows if row["tool-judged"][name]}
             except (Failure, OSError, ValueError, KeyError) as error:
                 self.capability_failures[name] = failure(name, error)
                 self.findings.append(self.capability_failures[name])
@@ -187,14 +225,27 @@ class Analysis:
         if self.coverage is None or name not in TOOL_LANGUAGE_DOCS or name in self.capability_failures:
             return
         row = self.coverage[name]
-        unsupported = [path for path in row["eligible"] if str(self.scope.root / path) not in supported]
+        unsupported = []
+        languages = {}
+        for path in row["eligible"]:
+            absolute = str(self.scope.root / path)
+            if absolute in supported:
+                continue
+            contexts = {
+                item["context"]
+                for item in self.dependency_rows
+                if absolute in item["judged"]
+                or any(absolute in paths for paths in item["tool-judged"].values())
+                or absolute in self.iwyu_dependencies.get(item["context"], set())
+            }
+            if contexts and not contexts & self.language_applicable[name]:
+                unsupported.append(path)
+                languages[path] = sorted({self.languages[index] for index in contexts})
         row["unsupported"] = [
             {
                 "documentation": TOOL_LANGUAGE_DOCS[name],
                 "file": path,
-                "languages": sorted({
-                    item["language"] for item in self.dependency_rows if str(self.scope.root / path) in item["judged"]
-                }),
+                "languages": languages[path],
             }
             for path in unsupported
         ]
@@ -206,12 +257,21 @@ class Analysis:
         for name in NATIVE_STAGES:
             indices = sorted(self.applicable[name])
             supported = {
-                path for row in self.dependency_rows if row["context"] in self.applicable[name] for path in row["judged"]
+                path
+                for row in self.dependency_rows
+                if row["context"] in self.applicable[name]
+                for path in (row["judged"] if name == "clang-tidy" else row["tool-judged"][name])
             }
             self.coverage[name]["context_indices"] = indices
             self.coverage[name]["translation_units"] = [self.entries[index]["file"] for index in indices]
             self.coverage[name]["dependencies"] = sorted(supported)
-            self.unsupported(name, supported)
+            self.coverage[name]["context_selection"] = {
+                "before": self.context_totals[name],
+                "after": len(indices),
+                "policy": "whole-program" if name == "cppcheck" else "configuration-cover",
+            }
+            if name != "IWYU":
+                self.unsupported(name, supported)
 
     def tidy_action(self) -> list[Finding]:
         return tidy(
@@ -222,6 +282,7 @@ class Analysis:
             fix=self.fix,
             completed=self.completed["clang-tidy"] if not self.fix else None,
             languages=self.languages,
+            applicable=self.applicable["clang-tidy"],
         )
 
     def cppcheck_action(self) -> list[Finding]:
@@ -247,6 +308,7 @@ class Analysis:
             completed=self.completed["IWYU"] if not self.fix else None,
             artifacts=self.artifacts / "IWYU",
             applicable=self.applicable["IWYU"],
+            dependencies=self.iwyu_dependencies,
         )
 
     def fix_native(self) -> None:
@@ -296,8 +358,16 @@ class Analysis:
         retained = self.retained_sources(name, row)
         for dependency in self.dependency_rows:
             if dependency["context"] in self.applicable[name]:
-                for path in dependency["judged"]:
-                    contexts[path].add(dependency["context"])
+                paths = (
+                    self.iwyu_dependencies.get(dependency["context"], set())
+                    if name == "IWYU"
+                    else dependency["judged"]
+                    if name == "clang-tidy"
+                    else dependency["tool-judged"][name]
+                )
+                for path in paths:
+                    if path in contexts:
+                        contexts[path].add(dependency["context"])
         row["judged"] = [
             path
             for path in row["eligible"]
@@ -346,6 +416,15 @@ class Analysis:
             row["failures"] = [
                 finding.message for finding in self.findings if finding.tool == name and finding.rule == "failure"
             ]
+            if name == "IWYU":
+                supported = {
+                    path
+                    for dependency in self.dependency_rows
+                    if dependency["context"] in self.applicable[name]
+                    for path in dependency["tool-judged"][name]
+                } | set().union(*self.iwyu_dependencies.values())
+                row["dependencies"] = sorted(set().union(*self.iwyu_dependencies.values()))
+                self.unsupported(name, supported)
             if name in self.completed:
                 self.judged_native(name, row)
             elif not row["failures"]:

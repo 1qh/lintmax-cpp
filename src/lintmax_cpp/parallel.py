@@ -2,12 +2,19 @@ from __future__ import annotations
 
 import math
 import os
+from contextlib import ExitStack
 from dataclasses import dataclass
+from itertools import islice
+from typing import TYPE_CHECKING
 
 import psutil
 
 from .process import Failure
 from .progress import idle_capacity
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Generator, Iterable
+    from concurrent.futures import ThreadPoolExecutor
 
 PERCENT = 100
 
@@ -30,3 +37,28 @@ def parallelism() -> Parallelism:
         raise Failure(msg)
     idle = max(1, idle_capacity(cpus, busy))
     return Parallelism(1, idle, idle)
+
+
+def ordered_map[Item, Result](
+    action: Callable[[Item], Result],
+    items: Iterable[Item],
+    factory: Callable[[int], ThreadPoolExecutor],
+    capacity: Callable[[], int],
+) -> Generator[Result]:
+    iterator = iter(items)
+    pending = list(islice(iterator, 1))
+    workers = None
+    admitted = 0
+    with ExitStack() as stack:
+        while pending:
+            width = capacity()
+            if width < 1:
+                msg = "native worker capacity must be positive"
+                raise Failure(msg)
+            if workers is None or width != admitted:
+                stack.close()
+                workers = stack.enter_context(factory(width))
+                admitted = width
+            batch = [*pending, *islice(iterator, width - 1)]
+            yield from workers.map(action, batch)
+            pending = list(islice(iterator, 1))

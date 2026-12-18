@@ -14,6 +14,7 @@ from .cache import (
     cache_entries,
     context_directory,
     context_identity,
+    executable_digest,
     file_digest,
     input_digest,
     locked,
@@ -21,16 +22,19 @@ from .cache import (
     validate_inputs,
     write_result,
 )
-from .dependencies import compiler_dependencies
+from .dependencies import clang_arguments, compiler_dependencies, needs_native_command
 from .engine import Finding
 from .headercheck import removal_required
-from .parallel import parallelism
+from .parallel import ordered_map, parallelism
 from .process import Failure, require
 from .process import compiler_run as run
 from .qt import qt_mapping
+from .read_mode import parser_identity, read_arguments
 from .standard import standard_mapping
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from .scope import Scope
 
 
@@ -39,14 +43,18 @@ class IncludeOptions(TypedDict):
     completed: NotRequired[set[int] | None]
     artifacts: NotRequired[Path | None]
     applicable: NotRequired[set[int] | None]
+    dependencies: NotRequired[dict[int, set[str]] | None]
 
 
 def context_mappings(entry: dict[str, Any], executable: str, arguments: list[str]) -> list[str]:
     try:
-        dependencies = entry.get("lintmax-cache", {}).get("dependencies")
+        dependencies = entry.get("lintmax-cache", {}).get(
+            "dependencies",
+            entry.get("lintmax-iwyu-judged-dependencies"),
+        )
         if dependencies is None:
-            dependencies = compiler_dependencies(entry, [entry["arguments"][0], "-E", "-fdirectives-only", *arguments])
-        mapping = qt_mapping([entry["arguments"][0], *arguments], Path(entry["directory"]), executable, dependencies)
+            dependencies = compiler_dependencies(entry, [executable, "-E", "-fdirectives-only", *arguments])
+        mapping = qt_mapping([executable, *arguments], Path(entry["directory"]), executable, dependencies)
         return [*mapping, *standard_mapping(dependencies, executable)]
     except Failure as error:
         msg = f"IWYU analysis blocked: {error}"
@@ -54,16 +62,22 @@ def context_mappings(entry: dict[str, Any], executable: str, arguments: list[str
 
 
 def suggestions(entry: dict[str, Any], executable: str, headers: list[str]) -> dict[str, list[tuple[str, int, str]]]:
-    entry = include_entry(entry)
+    entry = include_entry(entry, executable)
     checks = [argument for header in headers for argument in ("-Xiwyu", f"--check_also=*/{escape(header)}")]
-    arguments = compiler_args(entry)
+    arguments = iwyu_arguments(entry, executable)
     directory = Path(entry["directory"])
     mapping = context_mappings(entry, executable, arguments)
     mappings = {
         argument: file_digest(Path(argument.split("=", 1)[1])) for argument in mapping if "--mapping_file=" in argument
     }
-    cached = context_directory(entry, "IWYU", executable, [arguments, checks, mappings])
+    cached = context_directory(
+        entry,
+        "IWYU",
+        executable,
+        [arguments, checks, mappings, parser_identity()],
+    )
     saved = read_result(cached)
+    entry["lintmax-hit-IWYU"] = saved is not None
     if saved is not None:
         return verified_reports(entry, saved["output"], directory)
     result = run([executable, "-Xiwyu", "--error=1", "-Xiwyu", "--verbose=3", *mapping, *checks, *arguments], directory)
@@ -98,23 +112,41 @@ def verified_edits(
 
 
 def compiler_args(entry: dict[str, Any]) -> list[str]:
-    args: list[str] = []
-    skip = False
+    original = read_arguments(entry.get("lintmax-iwyu-arguments", entry["arguments"]), Path(entry["directory"]))
+    return original[1:]
+
+
+def iwyu_arguments(entry: dict[str, Any], executable: str) -> list[str]:
     original = entry.get("lintmax-iwyu-arguments", entry["arguments"])
-    for index, arg in enumerate(original[1:], 1):
-        if arg == "--":
-            args.extend(original[index:])
-            break
-        if skip:
-            skip = False
-        elif arg in {"-o", "-MF", "-MT", "-MQ"}:
-            skip = True
-        elif arg not in {"-c", "-MD", "-MMD"}:
-            args.append(arg)
-    return args
+    return clang_arguments(entry, executable, [original[0], *compiler_args(entry)])[1:]
 
 
-def include_entry(entry: dict[str, Any]) -> dict[str, Any]:
+def matching_include_scan(entry: dict[str, Any], arguments: list[str], saved: dict[str, Any]) -> bool:
+    command = [arguments[0], "-M", "-MT", "lintmax", "-MF", "-", *arguments[3:]]
+    return bool(
+        saved["command"] == command
+        and saved["directory"] == entry["directory"]
+        and saved["compiler"] == executable_digest(arguments[0], Path(entry["directory"]))
+        and str(Path(entry["file"]).resolve()) in saved["fingerprints"],
+    )
+
+
+def include_fingerprints(entry: dict[str, Any], arguments: list[str]) -> dict[str, tuple[str, bool]]:
+    saved = entry.get("lintmax-iwyu-dependency-scan")
+    if saved is not None and not needs_native_command(arguments) and matching_include_scan(entry, arguments, saved):
+        fingerprints = {str(name): input_digest(Path(name)) for name in saved["fingerprints"]}
+        if fingerprints == saved["fingerprints"]:
+            return fingerprints
+    if needs_native_command(arguments):
+        resolved: dict[str, Any] = {}
+        dependencies = compiler_dependencies(entry, arguments, resolved=resolved)
+        entry["lintmax-iwyu-resolved-command"] = resolved
+    else:
+        dependencies = compiler_dependencies(entry, arguments)
+    return {path: input_digest(Path(path)) for path in dependencies}
+
+
+def include_entry(entry: dict[str, Any], executable: str) -> dict[str, Any]:
     if entry.get("lintmax-iwyu-prepared"):
         return entry
     entry = {
@@ -123,17 +155,30 @@ def include_entry(entry: dict[str, Any]) -> dict[str, Any]:
         "lintmax-iwyu-prepared": True,
     }
     if "lintmax-cache" in entry:
-        arguments = [entry["arguments"][0], "-E", "-fdirectives-only", *compiler_args(entry)]
-        dependencies = compiler_dependencies(entry, arguments)
-        fingerprints = {path: input_digest(Path(path)) for path in dependencies}
+        arguments = [executable, "-E", "-fdirectives-only", *iwyu_arguments(entry, executable)]
+        fingerprints = include_fingerprints(entry, arguments)
+        dependencies = sorted(fingerprints)
         metadata = entry["lintmax-cache"]
         entry["lintmax-cache"] = {
             **metadata,
             "identity": context_identity(
                 {
-                    "context": metadata["identity"],
+                    "file": entry["file"],
+                    "directory": entry["directory"],
+                    "compiler": executable_digest(arguments[0], Path(entry["directory"])),
                     "arguments": arguments,
-                    "volatile": time.time_ns() if any(value[1] for value in fingerprints.values()) else None,
+                    **(
+                        {"resolved-command": entry["lintmax-iwyu-resolved-command"]}
+                        if needs_native_command(arguments)
+                        else {}
+                    ),
+                    "volatile": time.time_ns()
+                    if any(value[1] for value in fingerprints.values())
+                    or any(
+                        token in str([arguments, entry.get("lintmax-iwyu-resolved-command")])
+                        for token in ("__DATE__", "__TIME__", "__TIMESTAMP__")
+                    )
+                    else None,
                 },
                 {path: value[0] for path, value in fingerprints.items()},
             ),
@@ -218,28 +263,28 @@ def cached_reports(
     baseline: Path,
 ) -> tuple[dict[str, list[tuple[str, int, str]]], dict[str, list[tuple[str, int, str]]]]:
     caller = entry
-    entry = include_entry(entry)
-    mapping = context_mappings(entry, executable, compiler_args(entry))
-    mappings = {
-        argument: file_digest(Path(argument.split("=", 1)[1])) for argument in mapping if "--mapping_file=" in argument
-    }
-    cached = context_directory(entry, "IWYU-verdict", executable, [headers, scope.base, mappings])
-    saved = read_result(cached)
-    entry["lintmax-hit-IWYU"] = saved is not None
-    caller["lintmax-hit-IWYU"] = saved is not None
-    if saved is not None:
-        return restore_reports(saved["report"], scope.root), restore_reports(saved["old"], baseline)
+    entry = include_entry(entry, executable)
+    if caller.get("lintmax-collect-dependencies"):
+        dependencies = entry.get("lintmax-cache", {}).get("dependencies")
+        if dependencies is None:
+            arguments = [executable, "-E", "-fdirectives-only", *iwyu_arguments(entry, executable)]
+            dependencies = compiler_dependencies(entry, arguments)
+        entry["lintmax-iwyu-judged-dependencies"] = dependencies
+        caller["lintmax-iwyu-judged-dependencies"] = dependencies
     report = suggestions(entry, executable, headers)
+    caller["lintmax-hit-IWYU"] = entry.get("lintmax-hit-IWYU", False)
     validate_report_uses(scope, report)
     scoped = report_edits(scope, report, {}, baseline)
-    safe = verified_edits(entry, {name: list(items) for name, items in scoped.items()})
+    cached = context_directory(entry, "IWYU-verdict", executable, scoped)
+    saved = read_result(cached)
+    if saved is None:
+        safe = verified_edits(entry, {name: list(items) for name, items in scoped.items()})
+        write_result(cached, {"safe": safe})
+    else:
+        safe = restore_reports(saved["safe"], scope.root)
     for name, items in report.items():
         report[name] = [item for item in items if item not in scoped.get(name, []) or item in safe.get(name, [])]
     old: dict[str, list[tuple[str, int, str]]] = {}
-    write_result(
-        cached,
-        {"report": report, "old": {str(Path(name).relative_to(baseline)): items for name, items in old.items()}},
-    )
     return report, old
 
 
@@ -385,6 +430,35 @@ def insert_additions(
     return []
 
 
+def record_dependencies(
+    index: int,
+    entry: dict[str, Any],
+    result: object,
+    dependencies: dict[int, set[str]] | None,
+) -> Failure | None:
+    if dependencies is None or result is None or isinstance(result, Exception):
+        return None
+    judged = entry.get("lintmax-iwyu-judged-dependencies")
+    if judged is None:
+        return Failure("IWYU dependency inventory missing after analysis")
+    dependencies[index] = set(judged)
+    return None
+
+
+def include_jobs(
+    entries: list[dict[str, Any]],
+    applicable: set[int] | None,
+    excluded: Callable[[tuple[int, dict[str, Any]]], object],
+) -> list[tuple[int, dict[str, Any]]]:
+    jobs = []
+    for job in enumerate(entries):
+        if applicable is None or job[0] in applicable:
+            jobs.append(job)
+        else:
+            excluded(job)
+    return jobs
+
+
 def includes(
     scope: Scope,
     entries: list[dict[str, Any]],
@@ -395,6 +469,7 @@ def includes(
     completed = options.get("completed")
     artifacts = options.get("artifacts")
     applicable = options.get("applicable")
+    dependencies = options.get("dependencies")
     entries = cache_entries(entries, fix=fix)
     findings = []
     headers = scope.files({".h", ".hh", ".hpp", ".hxx"})
@@ -406,11 +481,14 @@ def includes(
             job: tuple[int, dict[str, Any]],
         ) -> tuple[dict[str, list[tuple[str, int, str]]], dict[str, list[tuple[str, int, str]]]] | Exception | None:
             index, entry = job
+            if dependencies is not None:
+                entry["lintmax-collect-dependencies"] = True
             result = (
                 context_reports(scope, entry, executable, headers, baseline)
                 if applicable is None or index in applicable
                 else None
             )
+            result = record_dependencies(index, entry, result, dependencies) or result
             if artifacts is not None:
                 artifacts.mkdir(parents=True, exist_ok=True)
                 payload = {
@@ -420,13 +498,19 @@ def includes(
                     "error": str(result) if isinstance(result, Exception) else None,
                     "reports": result if not isinstance(result, Exception) else None,
                     "cached": entry.get("lintmax-hit-IWYU", False),
+                    "dependencies": entry.get("lintmax-iwyu-judged-dependencies"),
                 }
                 (artifacts / f"context-{index}.json").write_text(json.dumps(payload, indent=2) + "\n")
             return result
 
-        with ThreadPoolExecutor(max_workers=parallelism().contexts) as workers:
-            results = list(workers.map(record, enumerate(entries)))
-        for index, (entry, result) in enumerate(zip(entries, results, strict=False)):
+        jobs = include_jobs(entries, applicable, record)
+        results = ordered_map(
+            record,
+            jobs,
+            lambda width: ThreadPoolExecutor(max_workers=width),
+            lambda: parallelism().contexts,
+        )
+        for (index, entry), result in zip(jobs, results, strict=True):
             if result is None:
                 continue
             if isinstance(result, Exception):

@@ -22,6 +22,7 @@ TOOL_FORMULAE = {
     "clang-tidy": "llvm",
     "clang-format": "llvm",
     "clangd": "llvm",
+    "pp-trace": "llvm",
     "cppcheck": "cppcheck",
     "include-what-you-use": "include-what-you-use",
     "uncrustify": "uncrustify",

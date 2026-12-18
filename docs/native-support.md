@@ -41,18 +41,19 @@ Evidence: `.work/run5-cppcheck-2.23-audit.json` and `test_native_language_applic
 [IWYU's Objective-C support request](https://github.com/include-what-you-use/include-what-you-use/pull/853) remains open.
 The pinned IWYU source assertion below confirms the unsupported cast kind.
 
-MuseScoreLite at `8e100e2067ad9329c500a9f8b33e0067bd956c2b` has 149 active C++ family files across 904 contexts.
-Clang applies to all 149. Cppcheck and IWYU apply to 146 files through 900 C++ contexts.
-Four Objective-C++ contexts account for these three inapplicable changed files:
+MuseScoreLite at `dce6441609666865337a6ef644e154a15df9a361` has 171 changed C++ family files across 957 affected contexts.
+Clang applies to all 171. Cppcheck and IWYU apply to 168 files through 953 C++ contexts.
+Four Objective-C++ contexts include three inapplicable changed files and unchanged `macosrecentfilescontroller.mm`:
 
 | File | Inapplicable tools | Documentation |
 | - | - | - |
-| src/app/internal/platform/macos/macosbackground.mm | Cppcheck 2.22.0; IWYU 0.27 | Manual introduction line 2; Swift guide line 179 |
-| src/appshell/internal/platform/macos/macosappmenumodelhook.mm | Cppcheck 2.22.0; IWYU 0.27 | Same language limits |
-| src/framework/ui/view/platform/macos/macosmainwindowbridge.mm | Cppcheck 2.22.0; IWYU 0.27 | Same language limits |
+| src/app/internal/platform/macos/macosbackground.mm | Cppcheck 2.23.0; IWYU 0.27 | Manual introduction line 3; Swift guide line 179 |
+| src/appshell/internal/platform/macos/macosappmenumodelhook.mm | Cppcheck 2.23.0; IWYU 0.27 | Same language limits |
+| src/framework/ui/view/platform/macos/macosmainwindowbridge.mm | Cppcheck 2.23.0; IWYU 0.27 | Same language limits |
 
 These are input applicability counts; completed analysis and finding counts require a finished gate.
-Evidence: `.work/language-inputs-run5/audit.json` and its compiler-language inventory.
+Configuration reports keep inactive changed lines explicit; they never count as covered.
+Evidence: `.work/run18-cover-v3/verified-8leavlsq/gap-summary.json` and `.work/run18-cover-v3/verified-8leavlsq/verdict.json`.
 
 ## Objective-C bridge casts
 

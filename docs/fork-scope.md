@@ -3,7 +3,9 @@
 Existing files receive checks on surviving head lines changed against the upstream merge base.
 Added files receive whole-file checks.
 Deleted lines supply no diagnostic location.
-Compile coverage still requires every applicable context because changed headers can affect many translation units.
+Compile coverage requires a context per distinct active configuration of each changed file.
+Deterministic [context selection](context-cover.md) retains changed sources and covers header configurations.
+Cppcheck retains the full context inventory for whole-program checks.
 Tool crashes, invalid reports, and compiler errors that prevent analysis remain failures.
 
 ## Layout
@@ -29,8 +31,14 @@ Upstream retains layout ownership on the files it judges; uncovered QML still re
 ## Analyzers
 
 Clang-tidy, Cppcheck, and qmllint retain findings only at changed source locations.
+Clang-tidy compiler aborts block judged coverage even when their diagnostics land outside changed lines.
+The native Tooling failure marker comes from stderr; rendered diagnostic messages cannot supply that status.
+Exported error severity alone cannot prove cancellation because warnings promoted to errors can accompany complete analysis.
 Clang macro diagnostics use expansion sites; spelling locations inside upstream definitions cannot claim ownership of unchanged invocations.
 An empty primary location uses the invocation note preceding macro expansion notes.
+Other empty primary locations use valid source notes; any note on a changed line owns the finding.
+Notes confined to generated or unchanged files contribute no finding.
+Diagnostics without a usable note remain named failures.
 Unattributable locations remain named tool failures; later diagnostics and contexts still run.
 Each context retains its input database, exported report, and output log for reproduction.
 Their replacements require every affected source line in scope.
@@ -48,7 +56,7 @@ Include insertion uses original line identities after removals because shifted u
 Identical additions from distinct context locations produce one directive because use locations do not create distinct include obligations.
 Native gate runs use current-tree reports; baseline suggestions cannot authorize changes outside changed lines.
 Comparison helpers retain original compilation diagnostics for explicit single-entry reproductions.
-Cache keys include gate implementation and scope; prior verdicts cannot bypass these rules.
+Native cache keys include tool adapters and resolved inputs; restored raw output receives current scope and attribution rules.
 
 ## Controls
 

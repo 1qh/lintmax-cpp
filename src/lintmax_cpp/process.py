@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -25,13 +26,21 @@ tempfile.tempdir = str(TEMP)
 os.environ.update({name: str(tempfile.tempdir) for name in ("TMPDIR", "TEMP", "TMP")})
 MAX_FAILURE_LENGTH = 1800
 COMPILER_ENVIRONMENT = frozenset({
+    "AI_AGENT",
+    "BOOK_PY",
+    "CLAUDECODE",
     "CPATH",
     "C_INCLUDE_PATH",
     "CPLUS_INCLUDE_PATH",
     "OBJC_INCLUDE_PATH",
     "OBJCPLUS_INCLUDE_PATH",
     "CCC_OVERRIDE_OPTIONS",
+    "VIRTUAL_ENV",
+    "VIRTUAL_ENV_PROMPT",
+    "PYTHONHOME",
+    "PYTHONPATH",
 })
+COMPILER_RUNTIME_PREFIXES = ("UV_", "CODEX_", "CLAUDE_", "ZELLIJ_")
 
 
 class RequireOptions(TypedDict, total=False):
@@ -192,10 +201,25 @@ def compiler_run(
     return run(args, cwd, data, timeout, env=compiler_environment(env))
 
 
+def native_path(path: str) -> str:
+    excluded = {(Path(sys.prefix) / name).resolve() for name in ("bin", "Scripts")}
+    return os.pathsep.join(
+        part
+        for part in path.split(os.pathsep)
+        if not part or not Path(part).is_absolute() or Path(part).resolve() not in excluded
+    )
+
+
 def compiler_environment(env: dict[str, str] | None = None) -> dict[str, str]:
-    return {
-        name: value for name, value in (os.environ if env is None else env).items() if name not in COMPILER_ENVIRONMENT
+    environment = {
+        name: value
+        for name, value in (os.environ if env is None else env).items()
+        if name not in COMPILER_ENVIRONMENT and not name.startswith(COMPILER_RUNTIME_PREFIXES)
     }
+    if "PATH" in environment:
+        environment["PATH"] = native_path(environment["PATH"])
+    environment["TMPDIR"] = str(WORK)
+    return environment
 
 
 def compiler_require(args: list[str], cwd: Path, data: str | None = None, timeout: int = 600) -> str:

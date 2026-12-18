@@ -947,7 +947,7 @@ class CoverageTests(_EngineFixture):
         require([self.tools["cmake"], "-S", str(self.root), "-B", str(self.build)], self.root)
         scope = Scope(self.root, {"probe.h": None}, None)
         entries = [diagnostic_entry(entry, self.standard) for entry in database(scope, self.build)]
-        selected, covered = affected(scope, entries, self.tools, self.build)
+        selected, covered = affected(scope, entries, self.tools, self.build, {})
         assert [entry["file"] for entry in selected] == [str(self.source)]
         assert covered == {str(header)}
         saved = self.root / "dependency.saved"
@@ -955,10 +955,10 @@ class CoverageTests(_EngineFixture):
         self.source.write_text("auto main() -> int { return 0; }\n")
         try:
             with pytest.raises(Failure):
-                affected(scope, entries, self.tools, self.build)
+                affected(scope, entries, self.tools, self.build, {})
         finally:
             shutil.copyfile(saved, self.source)
-        selected, covered = affected(scope, entries, self.tools, self.build)
+        selected, covered = affected(scope, entries, self.tools, self.build, {})
         assert [entry["file"] for entry in selected] == [str(self.source)]
         assert covered == {str(header)}
         sys.stdout.write("header coverage: unreachable header red -> copy restore green; unrelated context omitted\n")
@@ -970,7 +970,7 @@ class CoverageTests(_EngineFixture):
         self.source.write_text('#include "probe.h"\nauto main() -> int { return result; }\n')
         scope = Scope(self.root, {"probe.h": None}, None)
         entries = [diagnostic_entry(entry, self.standard) for entry in database(scope, self.build)]
-        selected, covered = affected(scope, entries * 2, self.tools, self.build)
+        selected, covered = affected(scope, entries * 2, self.tools, self.build, {})
         assert len(selected) == 2
         assert covered == {str(header)}
         cache = json.loads((self.build / "dependency-paths.json").read_text())
@@ -1035,6 +1035,7 @@ class CoverageTests(_EngineFixture):
             expected = 1 if tool_version(binary, self.tools[binary]) in TOOL_LANGUAGE_LIMITS[name] else 0
             assert row["unsupported_count"] == expected, str(findings)
             assert row["eligible_count"] == 2 - expected
+            assert row["context_selection"]["before"] == 2 - expected
             assert row["judged_count"] == row["eligible_count"], str(findings)
             assert not row["failures"], str(findings)
             assert counts[name] is not None, str(findings)
@@ -1058,7 +1059,7 @@ class CoverageTests(_EngineFixture):
         assert tidy_config(self.tools["clang-tidy"], "c++") == TIDY_CONFIG
 
     def test_dependency_language_cannot_be_inferred(self) -> None:
-        selected, covered = affected(self.scope, self.entries, self.tools, self.build)
+        selected, covered = affected(self.scope, self.entries, self.tools, self.build, {})
         assert len(selected) == 1
         assert covered == {str(self.source)}
         report = self.build / "dependency-report.json"
@@ -1074,11 +1075,11 @@ class CoverageTests(_EngineFixture):
                 patch("lintmax_cpp.dependencies.require", return_value=report.read_text()),
                 pytest.raises(Failure, match="unproven compiler language"),
             ):
-                affected(self.scope, self.entries, self.tools, self.build)
+                affected(self.scope, self.entries, self.tools, self.build, {})
         finally:
             shutil.copyfile(saved, report)
         with patch("lintmax_cpp.dependencies.require", return_value=report.read_text()):
-            selected, covered = affected(self.scope, self.entries, self.tools, self.build)
+            selected, covered = affected(self.scope, self.entries, self.tools, self.build, {})
         assert len(selected) == 1
         assert covered == {str(self.source)}
         sys.stdout.write(
@@ -1508,7 +1509,7 @@ class ScopeTests(_EngineFixture):
             broken[tool] = str(self.root / "missing")
             if tool == "clang-scan-deps":
                 with self.subTest(tool=tool), pytest.raises(Failure):
-                    affected(self.scope, self.entries, broken, self.build)
+                    affected(self.scope, self.entries, broken, self.build, {})
                 continue
             with self.subTest(tool=tool):
                 assert attempt(tool, self._missing_action(tool, broken))

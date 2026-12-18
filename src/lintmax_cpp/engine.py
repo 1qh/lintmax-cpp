@@ -29,15 +29,17 @@ from .cache import (
     input_digest,
     locked,
     read_result,
+    tool_implementation,
     validate_inputs,
     write_result,
 )
 from .compilation import normalize_entry
 from .headercheck import removal_required
-from .parallel import parallelism
+from .parallel import ordered_map, parallelism
 from .preprocess import PreprocessPolicy, cached_source, canonical_path, cppcheck_models
 from .process import Failure, require
 from .process import compiler_run as run
+from .read_mode import parser_identity, read_arguments
 from .scope import CPP, QML, Scope, run_exists
 from .toolchain import qml_categories, tool_version
 
@@ -571,7 +573,7 @@ def cache_tidy(entry: dict[str, Any], exported: Path, result: CompletedProcess[s
             "returncode": result.returncode,
             "stdout": result.stdout,
             "stderr": result.stderr,
-            "fixes": exported.read_text(encoding="utf-8") if exported.exists() else None,
+            "fixes": (exported.parent / "native-fixes.yaml").read_text(encoding="utf-8") if exported.exists() else None,
         },
     )
 
@@ -580,27 +582,29 @@ def tidy_execute(
     job: tuple[int, dict[str, Any]],
     tools: dict[str, str],
     folder: Path,
-    line_filter: list[dict[str, Any]],
+    _line_filter: list[dict[str, Any]],
     language: str = "c++",
 ) -> tuple[dict[str, Any], Path, CompletedProcess[str] | Failure]:
     index, entry = job
+    compilation = {**entry, "arguments": read_arguments(entry["arguments"], Path(entry["directory"]))}
     unit = folder / f"tidy-unit-{index}"
     exported = unit / "fixes.yaml"
     unit.mkdir(exist_ok=True)
     (unit / "compile_commands.json").write_text(
-        json.dumps([{key: value for key, value in entry.items() if not key.startswith("lintmax-")}]),
+        json.dumps([{key: value for key, value in compilation.items() if not key.startswith("lintmax-")}]),
     )
     exported.unlink(missing_ok=True)
-    dependencies = entry.get("lintmax-cache", {}).get("dependencies")
-    if dependencies is not None:
-        line_filter = [
-            item
-            for item in line_filter
-            if str(Path(entry["directory"]) / item["name"]) in dependencies
-            or any(path.endswith("/" + item["name"]) for path in dependencies)
-        ]
     config = tidy_config(tools["clang-tidy"], language)
-    cached = context_directory(entry, "clang-tidy", tools["clang-tidy"], [config, line_filter])
+    cached = context_directory(
+        entry,
+        "clang-tidy",
+        tools["clang-tidy"],
+        {
+            "arguments": compilation["arguments"],
+            "config": config,
+            "reader": parser_identity(),
+        },
+    )
     saved = read_result(cached)
     if saved is not None:
         if saved["fixes"] is not None:
@@ -616,7 +620,6 @@ def tidy_execute(
             f"-p={unit}",
             f"--config={config}",
             "--warnings-as-errors=*",
-            f"--line-filter={json.dumps(line_filter)}",
             f"--export-fixes={exported}",
             "--quiet",
         ],
@@ -643,6 +646,8 @@ def tidy_unit(
     scope = options.get("scope")
     try:
         result = tidy_execute(job, tools, folder, line_filter, language)
+        if result[1].is_file():
+            shutil.copyfile(result[1], result[1].parent / "native-fixes.yaml")
         validate_tidy_removals(result[0], result[1], scope)
     except (Failure, OSError, ValueError, KeyError, TypeError) as error:
         return job[1], folder / f"tidy-unit-{job[0]}" / "fixes.yaml", Failure(str(error))
@@ -717,9 +722,37 @@ def validate_tidy_removals(entry: dict[str, Any], exported: Path, scope: Scope |
     exported.write_text(yaml.safe_dump(payload), encoding="utf-8")
 
 
-def tidy_location(diagnostic: dict[str, Any], entry: dict[str, Any]) -> tuple[Path, int]:
+def tidy_note_location(
+    notes: list[dict[str, Any]],
+    entry: dict[str, Any],
+    scope: Scope | None,
+) -> tuple[Path, int] | None:
+    locations = []
+    for note in notes:
+        name = note.get("FilePath")
+        offset = note.get("FileOffset")
+        if not name or not isinstance(offset, int) or offset < 0:
+            continue
+        path = (Path(entry["directory"]) / name).resolve()
+        if path.is_file() and offset <= path.stat().st_size:
+            locations.append((path, line_at(path, offset)))
+    if locations:
+        return next(
+            (location for location in locations if scope is not None and scope.contains(*location)),
+            locations[0],
+        )
+    return None
+
+
+def tidy_location(diagnostic: dict[str, Any], entry: dict[str, Any], scope: Scope | None = None) -> tuple[Path, int]:
     message = diagnostic["DiagnosticMessage"]
     notes = diagnostic.get("Notes", [])
+    if not message.get("FilePath") and not any(
+        str(note.get("Message", "")).startswith("expanded from macro") for note in notes
+    ):
+        location = tidy_note_location(notes, entry, scope)
+        if location is not None:
+            return location
     for index, note in enumerate(notes):
         if str(note.get("Message", "")).startswith("expanded from macro"):
             definitions = {
@@ -752,6 +785,15 @@ def tidy_location(diagnostic: dict[str, Any], entry: dict[str, Any]) -> tuple[Pa
     return path, line_at(path, offset)
 
 
+def tidy_compiler_error(entry: dict[str, Any], result: CompletedProcess[str]) -> bool:
+    output = result.stderr
+    marker = re.search(r"(?m)^" + re.escape(f"Error while processing {entry['file']}.") + r"$", output)
+    if marker is None:
+        return False
+    diagnostic = re.search(r"(?m)^\S.*?:\d+:\d+: (?:fatal )?(?:error|warning|note):", output)
+    return diagnostic is None or marker.start() <= diagnostic.start()
+
+
 @dataclass
 class TidyAnalysis:
     scope: Scope
@@ -761,7 +803,7 @@ class TidyAnalysis:
 
     def collect(self, diagnostic: dict[str, Any], entry: dict[str, Any]) -> None:
         message = diagnostic["DiagnosticMessage"]
-        path, number = tidy_location(diagnostic, entry)
+        path, number = tidy_location(diagnostic, entry, self.scope)
         if not self.scope.contains(path, number):
             if diagnostic["DiagnosticName"] == "clang-diagnostic-error":
                 self.findings.append(failure("clang-tidy", f"analysis blocked at {path}:{number}: {message['Message']}"))
@@ -820,9 +862,19 @@ class TidyAnalysis:
         result: CompletedProcess[str],
         diagnostics: list[dict[str, Any]],
     ) -> bool:
-        blocked = result.returncode not in {0, 1} or any(
-            diagnostic["DiagnosticName"] == "clang-diagnostic-error" for diagnostic in diagnostics
+        compiler_failed = tidy_compiler_error(entry, result)
+        blocked = (
+            result.returncode not in {0, 1}
+            or compiler_failed
+            or any(diagnostic["DiagnosticName"] == "clang-diagnostic-error" for diagnostic in diagnostics)
         )
+        if compiler_failed:
+            self.findings.append(
+                failure(
+                    "clang-tidy",
+                    f"{entry['file']}: compiler stopped before completing analysis\n{result.stdout}{result.stderr}",
+                ),
+            )
         if "too many errors emitted" in result.stdout + result.stderr:
             blocked = True
             self.findings.append(
@@ -856,6 +908,7 @@ class TidyOptions(TypedDict, total=False):
     fix: Required[bool]
     completed: set[int] | None
     languages: list[str] | None
+    applicable: set[int] | None
 
 
 def tidy(
@@ -871,33 +924,32 @@ def tidy(
     if languages is not None and len(languages) != len(entries):
         msg = "clang-tidy language inventory does not match compilation contexts"
         raise Failure(msg)
-    line_filter = []
-    for name in scope.files(CPP):
-        spans = scope.lines[name]
-        line_filter.append({"name": name, "lines": spans if spans is not None else [[1, 2147483647]]})
     analysis = TidyAnalysis(scope, fix)
     entries = cache_entries(entries, fix=fix)
-    with ThreadPoolExecutor(max_workers=parallelism().contexts) as workers:
-        results = workers.map(
-            lambda job: tidy_unit(
-                job,
-                tools,
-                folder,
-                line_filter,
-                language=languages[job[0]] if languages is not None else "c++",
-                scope=scope,
-            ),
-            enumerate(entries),
-        )
-        for index, (entry, exported, result) in enumerate(results):
-            try:
-                judged = analysis.consume(entry, exported, result)
-                if judged and isinstance(result, CompletedProcess):
-                    cache_tidy(entry, exported, result)
-                if judged and completed is not None:
-                    completed.add(index)
-            except (Failure, OSError, ValueError, KeyError, TypeError) as error:
-                analysis.findings.append(failure("clang-tidy", f"{entry['file']}: {error}"))
+    applicable = options.get("applicable")
+    jobs = [(index, entry) for index, entry in enumerate(entries) if applicable is None or index in applicable]
+    results = ordered_map(
+        lambda job: tidy_unit(
+            job,
+            tools,
+            folder,
+            [],
+            language=languages[job[0]] if languages is not None else "c++",
+            scope=scope,
+        ),
+        jobs,
+        lambda width: ThreadPoolExecutor(max_workers=width),
+        lambda: parallelism().contexts,
+    )
+    for (index, _), (entry, exported, result) in zip(jobs, results, strict=True):
+        try:
+            judged = analysis.consume(entry, exported, result)
+            if judged and isinstance(result, CompletedProcess):
+                cache_tidy(entry, exported, result)
+            if judged and completed is not None:
+                completed.add(index)
+        except (Failure, OSError, ValueError, KeyError, TypeError) as error:
+            analysis.findings.append(failure("clang-tidy", f"{entry['file']}: {error}"))
     return analysis.apply()
 
 
@@ -960,6 +1012,7 @@ def cppcheck_run(
         models = Path(tools["cppcheck"]).resolve().parents[1] / "share/cppcheck/cfg"
         identity = digest({
             "binary": executable_digest(tools["cppcheck"]),
+            "implementation": tool_implementation("cppcheck"),
             "models": {str(path): file_digest(path) for path in sorted(models.glob("*.cfg"))},
         })
         program = root / "cppcheck-program" / identity
@@ -1213,16 +1266,17 @@ def cppcheck_prepare(
     findings = []
     prepared = []
     original_indices = []
-    with ThreadPoolExecutor(max_workers=parallelism().contexts) as workers:
-        for index, result in workers.map(
-            prepare,
-            ((index, entry) for index, entry in enumerate(entries) if applicable is None or index in applicable),
-        ):
-            if isinstance(result, Failure):
-                findings.append(failure("cppcheck", result))
-            else:
-                original_indices.append(index)
-                prepared.append(result)
+    for index, result in ordered_map(
+        prepare,
+        ((index, entry) for index, entry in enumerate(entries) if applicable is None or index in applicable),
+        lambda width: ThreadPoolExecutor(max_workers=width),
+        lambda: parallelism().contexts,
+    ):
+        if isinstance(result, Failure):
+            findings.append(failure("cppcheck", result))
+        else:
+            original_indices.append(index)
+            prepared.append(result)
     cache = paths.cache_info()
     statistics = {"hits": cache.hits, "requests": cache.hits + cache.misses, "unique": cache.currsize}
     return prepared, original_indices, statistics, findings
@@ -1314,18 +1368,19 @@ def cppcheck(
     progress.judged.update(original_indices[index] for index in batch_completed)
     if batch_completed | batch_blocked == set(range(len(prepared))) or len(prepared) <= 1:
         return progress.finish(statistics)
-    with ThreadPoolExecutor(max_workers=parallelism().contexts) as workers:
-        for index, judged, result in workers.map(
-            lambda job: progress.unit(job, scope, tools),
-            (
-                (original_indices[index], entry)
-                for index, entry in enumerate(prepared)
-                if index not in batch_completed | batch_blocked
-            ),
-        ):
-            if judged:
-                progress.judged.add(index)
-            progress.findings.extend(result)
+    for index, judged, result in ordered_map(
+        lambda job: progress.unit(job, scope, tools),
+        (
+            (original_indices[index], entry)
+            for index, entry in enumerate(prepared)
+            if index not in batch_completed | batch_blocked
+        ),
+        lambda width: ThreadPoolExecutor(max_workers=width),
+        lambda: parallelism().contexts,
+    ):
+        if judged:
+            progress.judged.add(index)
+        progress.findings.extend(result)
     return progress.finish(statistics)
 
 

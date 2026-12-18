@@ -77,7 +77,7 @@ class CompilationTests(unittest.TestCase):
         entry = normalize_entry(self.entry, self.build)
         entry["arguments"][0] = tools["clang++"]
         with pytest.raises(Failure, match=r"no such file|does not exist|cannot find"):
-            affected(Scope(self.root, {"generated.cpp": None}, None), [entry], tools, self.build)
+            affected(Scope(self.root, {"generated.cpp": None}, None), [entry], tools, self.build, {})
 
     def test_invalid_arguments_fail_without_command_fallback(self) -> None:
         for arguments in ([], [""], ["clang++", 3], "clang++ generated.cpp"):
@@ -99,7 +99,7 @@ class CompilationTests(unittest.TestCase):
             "scanner": scanner_entries([diagnostic], tools)[0]["arguments"],
             "IWYU": compiler_args(diagnostic),
             "cppcheck": cppcheck_entry(diagnostic)["arguments"],
-            "preprocessor": preprocess_arguments(diagnostic["arguments"]),
+            "preprocessor": preprocess_arguments(diagnostic["arguments"], Path(diagnostic["directory"])),
         }
         baseline = self.root / "baseline"
         baseline.mkdir()
@@ -137,7 +137,7 @@ class CompilationTests(unittest.TestCase):
             assert "ambient include escaped" in red.stderr
             shutil.copyfile(saved, header)
             assert "own_value = 7" in compiler_require(command, self.root)
-            selected, covered = affected(scope, [entry], tools, self.build)
+            selected, covered = affected(scope, [entry], tools, self.build, {})
             assert selected == [entry]
             assert covered == {str(source)}
             report = json.loads((self.build / "dependency-report.json").read_text())
@@ -185,8 +185,8 @@ class CompilationMutationTests(unittest.TestCase):
             "preprocessor": ("preprocess.py", "compiler_run as run", "run", ambient),
             "extra-path": (
                 "includes.py",
-                "    return args\n",
-                '    return [*args, "-I/planted-extra-include"]\n',
+                "    return original[1:]\n",
+                '    return [*original[1:], "-I/planted-extra-include"]\n',
                 "test_every_argument_adapter_preserves_explicit_include_paths",
             ),
         }

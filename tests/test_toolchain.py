@@ -44,6 +44,23 @@ def redirect_connections(location: str) -> tuple[MagicMock, MagicMock]:
 
 class ToolchainTests(unittest.TestCase):
     @staticmethod
+    def test_pp_trace_matches_managed_llvm_and_refuses_stale_binary() -> None:
+        tools = ensure_latest()
+        expected = json.loads((WORK / "cache/toolchain.json").read_text())
+        original = binary_identity
+        assert original("pp-trace", str(Path(tools["pp-trace"]).resolve()))[0] == expected["llvm"]
+
+        def stale(name: str, executable: str) -> tuple[str, str]:
+            return ("0.0.0", "LLVM version 0.0.0") if name == "pp-trace" else original(name, executable)
+
+        with (
+            patch("lintmax_cpp.toolchain.binary_identity", side_effect=stale),
+            pytest.raises(Failure, match="pp-trace: require newest stable"),
+        ):
+            ensure_latest()
+        assert ensure_latest() == tools
+
+    @staticmethod
     def test_package_drift_invalidates_fresh_stamp() -> None:
         tools = ensure_latest()
         expected = json.loads((WORK / "cache/toolchain.json").read_text())

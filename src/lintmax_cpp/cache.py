@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import ast
 import fcntl
 import hashlib
 import json
+import os
 import shutil
 import tempfile
 import time
@@ -15,6 +17,26 @@ from .process import Failure, compiler_environment, require
 
 if TYPE_CHECKING:
     from collections.abc import Generator
+
+SOURCE_CONTRACT = {
+    path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(Path(__file__).parent.glob("*.py"))
+}
+
+
+def validate_source_contract() -> None:
+    try:
+        current = {
+            path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(Path(__file__).parent.glob("*.py"))
+        }
+    except OSError as error:
+        msg = f"gate source changed during analysis; restart required: {error}"
+        raise Failure(msg) from error
+    changed = sorted(
+        name for name in SOURCE_CONTRACT.keys() | current.keys() if SOURCE_CONTRACT.get(name) != current.get(name)
+    )
+    if changed:
+        msg = "gate source changed during analysis; restart required: " + ", ".join(changed)
+        raise Failure(msg)
 
 
 @contextmanager
@@ -57,10 +79,14 @@ def binary_digest(identity: tuple[Path, int, int]) -> str:
     return file_digest(identity[0])
 
 
+def compiler_search_path(directory: Path) -> str:
+    return os.pathsep.join(str(directory.absolute() / part) for part in os.get_exec_path(compiler_environment()))
+
+
 def executable_path(executable: str, directory: Path) -> Path:
     if "/" in executable:
         return (directory / executable).resolve()
-    located = shutil.which(executable)
+    located = shutil.which(executable, path=compiler_search_path(directory))
     if located is None:
         msg = f"missing compiler or native tool: {executable}"
         raise Failure(msg)
@@ -73,9 +99,89 @@ def executable_digest(executable: str, directory: Path | None = None) -> str:
     return binary_digest((path, status.st_size, status.st_mtime_ns))
 
 
-@cache
-def implementation() -> str:
-    return digest({path.name: file_digest(path) for path in sorted(Path(__file__).parent.glob("*.py"))})
+def adapter_bindings(tree: ast.Module) -> dict[str, ast.AST]:
+    bindings: dict[str, ast.AST] = {}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            bindings[node.name] = node
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                for name in ast.walk(target):
+                    if isinstance(name, ast.Name):
+                        bindings[name.id] = node
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                imported = alias.asname or (alias.name.split(".")[0] if isinstance(node, ast.Import) else alias.name)
+                bindings[imported] = (
+                    ast.Import(names=[alias])
+                    if isinstance(node, ast.Import)
+                    else ast.ImportFrom(module=node.module, names=[alias], level=node.level)
+                )
+    return bindings
+
+
+def adapter_fragments(tree: ast.Module, selected: set[str] | None) -> list[str]:
+    if selected is None:
+        return [ast.dump(node, include_attributes=False) for node in tree.body]
+    bindings = adapter_bindings(tree)
+    names = set(selected)
+    pending = list(names)
+    while pending:
+        name = pending.pop()
+        referenced = {
+            child.id
+            for child in ast.walk(bindings[name])
+            if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load)
+        } & bindings.keys()
+        pending.extend(referenced - names)
+        names.update(referenced)
+    return sorted({ast.dump(bindings[name], include_attributes=False) for name in names})
+
+
+def tool_implementation(tool: str) -> str:
+    adapters = {
+        "clang-tidy": {
+            "engine": {"tidy_config", "tidy_execute", "textual_arguments", "diagnostic_entry", "newest_standard"},
+            "read_mode": {"read_arguments", "parser_identity"},
+            "native_kind": None,
+        },
+        "IWYU": {
+            "native_kind": None,
+            "read_mode": None,
+            "includes": {"context_mappings", "suggestions", "compiler_args", "include_entry"},
+            "qt": None,
+            "standard": None,
+        },
+        "IWYU-verdict": {"includes": None, "headercheck": None},
+        "preprocess": {"preprocess": None, "read_mode": None, "native_kind": None},
+        "cppcheck": {
+            "engine": {"cppcheck_entry", "cppcheck_execute"},
+            "preprocess": None,
+            "read_mode": None,
+            "native_kind": None,
+        },
+        "cover": {
+            "native_kind": None,
+            "read_mode": None,
+            "context_cover": {
+                "expanded_arguments",
+                "configurations",
+                "canonical",
+                "scan_configurations",
+                "trace_configurations",
+                "trace_data",
+            },
+            "dependencies": {"clang_arguments"},
+            "trace_worker": None,
+        },
+    }
+    modules = adapters[tool]
+    fragments = {}
+    for module, selected_names in modules.items():
+        tree = ast.parse((Path(__file__).parent / f"{module}.py").read_text())
+        fragments[module] = adapter_fragments(tree, selected_names)
+    return digest(fragments)
 
 
 def context_identity(entry: dict[str, Any], dependencies: dict[str, str]) -> str:
@@ -83,7 +189,6 @@ def context_identity(entry: dict[str, Any], dependencies: dict[str, str]) -> str
         "command": entry,
         "dependencies": dependencies,
         "environment": compiler_environment(),
-        "implementation": implementation(),
     })
 
 
@@ -124,6 +229,7 @@ def cache_root(root: Path) -> Path:
 
 
 def context_directory(entry: dict[str, Any], tool: str, executable: str, config: object) -> Path | None:
+    validate_source_contract()
     metadata = entry.get("lintmax-cache")
     if metadata is None:
         return None
@@ -132,7 +238,9 @@ def context_directory(entry: dict[str, Any], tool: str, executable: str, config:
         "executable": str(executable_path(executable, Path(entry["directory"]))),
         "binary": executable_digest(executable, Path(entry["directory"])),
         "config": config,
+        "adapter": tool_implementation(tool),
     })
+    validate_source_contract()
     directory = Path(metadata["root"]) / tool / identity
     directory.mkdir(parents=True, exist_ok=True)
     return directory
@@ -153,9 +261,14 @@ def read_result(directory: Path | None) -> dict[str, Any] | None:
 
 
 def write_result(directory: Path | None, result: dict[str, Any]) -> None:
+    validate_source_contract()
     if directory is None:
         return
     with tempfile.NamedTemporaryFile(encoding="utf-8", mode="w", dir=directory, delete=False) as output:
         json.dump(result, output)
         temporary = Path(output.name)
-    Path(temporary).replace(directory / "result.json")
+    try:
+        validate_source_contract()
+        temporary.replace(directory / "result.json")
+    finally:
+        temporary.unlink(missing_ok=True)

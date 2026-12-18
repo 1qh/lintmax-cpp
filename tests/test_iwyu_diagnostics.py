@@ -51,7 +51,11 @@ class IwyuDiagnosticsTests(unittest.TestCase):
         entry = diagnostic_entry(self.original, "c++2c")
         compiler_require([*self.original["arguments"], "-fsyntax-only"], self.root)
         strict = compiler_run(
-            [self.tools["clang++"], "-fsyntax-only", *compiler_args({"arguments": entry["arguments"]})],
+            [
+                self.tools["clang++"],
+                "-fsyntax-only",
+                *compiler_args({**entry, "lintmax-iwyu-arguments": entry["arguments"]}),
+            ],
             self.root,
         )
         assert strict.returncode != 0
@@ -102,7 +106,7 @@ class IwyuDiagnosticsTests(unittest.TestCase):
         entry = diagnostic_entry(self.original, "c++2c")
         entry["lintmax-future"] = {"nested": [1]}
         scope = Scope(self.root, {"probe.cpp": None}, None)
-        selected, covered = affected(scope, [entry], self.tools, self.root)
+        selected, covered = affected(scope, [entry], self.tools, self.root, {})
         assert selected == [entry]
         assert covered == {str(self.source)}
         assert "lintmax-iwyu-arguments" in selected[0]
@@ -153,8 +157,8 @@ class IwyuDiagnosticsMutationTests(unittest.TestCase):
             ),
             "warnings": (
                 "includes.py",
-                '{"-c", "-MD", "-MMD"}',
-                '{"-c", "-MD", "-MMD", "-Werror"}',
+                "return original[1:]",
+                'return [argument for argument in original[1:] if argument != "-Werror"]',
                 "test_original_warning_policy_survives",
             ),
             "baseline": (

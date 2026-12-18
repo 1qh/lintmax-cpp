@@ -120,14 +120,14 @@ class CacheTests(_EngineFixture):
 
     def test_compiler_dependency_manifest_preserves_paths(self) -> None:
         names = ("forced space.hpp", "apostrophe'header.hpp", "cash$header.hpp", "hash#header.hpp", "slash\\header.hpp")
-        entry = {**self.entries[0], "arguments": list(self.entries[0]["arguments"])}
+        entry: dict[str, Any] = {**self.entries[0], "arguments": list(self.entries[0]["arguments"])}
         expected = {str(self.source), str(self.shared)}
         for name in names:
             path = self.root / name
             path.write_text("#pragma once\n")
             expected.add(str(path))
             entry["arguments"].extend(["-include", str(path)])
-        actual = set(compiler_dependencies(entry, preprocess_arguments(entry["arguments"])))
+        actual = set(compiler_dependencies(entry, preprocess_arguments(entry["arguments"], Path(entry["directory"]))))
         assert expected <= actual, f"missing dependencies: {sorted(expected - actual)}; actual: {sorted(actual)}"
 
     def test_content_cache_replays_verdict_and_invalidates_exact_dependencies(self) -> None:
@@ -312,8 +312,8 @@ class CacheIdentityTests(unittest.TestCase):
             command = {"arguments": [str(binary), "unit.cpp"], "directory": str(root)}
             identity = context_identity(command, dependencies)
             entry = {**command, "lintmax-cache": {"root": str(root), "identity": identity, "digests": dependencies}}
-            first = context_directory(entry, "fixture", str(binary), {"mapping": "one"})
-            assert context_directory(entry, "fixture", str(binary), {"mapping": "two"}) != first
+            first = context_directory(entry, "clang-tidy", str(binary), {"mapping": "one"})
+            assert context_directory(entry, "clang-tidy", str(binary), {"mapping": "two"}) != first
             assert (
                 context_identity({**command, "arguments": [str(binary), "-DCHANGE=1", "unit.cpp"]}, dependencies)
                 != identity
@@ -327,12 +327,12 @@ class CacheIdentityTests(unittest.TestCase):
             shutil.copyfile(saved, header)
             validate_inputs(entry)
             binary.write_text("version two")
-            assert context_directory(entry, "fixture", str(binary), {"mapping": "one"}) != first
+            assert context_directory(entry, "clang-tidy", str(binary), {"mapping": "one"}) != first
             header.write_text("__TIME__")
             assert input_digest(header)[1]
             with patch.dict(os.environ, {"PATH": str(root)}):
                 binary.chmod(0o755)
-                assert context_directory(entry, "fixture", "compiler", {"mapping": "one"}) is not None
+                assert context_directory(entry, "clang-tidy", "compiler", {"mapping": "one"}) is not None
 
 
 class CacheMutationTests(unittest.TestCase):
@@ -407,7 +407,7 @@ class CacheMutationTests(unittest.TestCase):
         ))
 
     @staticmethod
-    def assert_cache_mutation(case: tuple[str, str, str, str, str]) -> None:
+    def assert_cache_mutation(case: tuple[str, str, str, str, str], pattern: str = "test_cache.py") -> None:
         module, before, after, test, diagnostic = case
         artifacts = Path(tempfile.mkdtemp(prefix="cache-controls-", dir=WORK))
         with tempfile.TemporaryDirectory(prefix="cache-source-", dir=WORK) as temporary:
@@ -434,7 +434,7 @@ class CacheMutationTests(unittest.TestCase):
                             "-s",
                             "tests",
                             "-p",
-                            "test_cache.py",
+                            pattern,
                             "-k",
                             test,
                             "-v",

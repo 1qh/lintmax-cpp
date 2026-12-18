@@ -23,8 +23,8 @@ jobs:
           path: ~/Library/Caches/Homebrew
           key: macos-26-arm64-brew-${{ hashFiles('src/lintmax_cpp/toolchain.py') }}
           restore-keys: macos-26-arm64-brew-
-      - name: Install updater
-        run: brew install uv
+      - name: Install test dependencies
+        run: brew install uv gcc
       - name: Install current gate
         run: uv sync --upgrade
       - name: Refresh current toolchain

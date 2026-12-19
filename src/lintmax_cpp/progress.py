@@ -2,12 +2,42 @@ from __future__ import annotations
 
 import math
 import os
+import sys
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from threading import Event, Thread
 from time import monotonic
+from typing import TYPE_CHECKING
 
 import psutil
 
+if TYPE_CHECKING:
+    from collections.abc import Generator
+
 PERCENT = 100
+REPORT_INTERVAL = 60
+
+
+@contextmanager
+def phase_progress(name: str, completed: set[int], total: int) -> Generator[None]:
+    start = monotonic()
+    stopped = Event()
+
+    def report() -> None:
+        deadline = start + REPORT_INTERVAL
+        while not stopped.wait(deadline - monotonic()):
+            elapsed = monotonic() - start
+            sys.stderr.write(f"lintmax-cpp: {name} {len(completed)}/{total} contexts, {int(elapsed)} s\n")
+            sys.stderr.flush()
+            deadline = start + (int(elapsed / REPORT_INTERVAL) + 1) * REPORT_INTERVAL
+
+    reporter = Thread(target=report)
+    reporter.start()
+    try:
+        yield
+    finally:
+        stopped.set()
+        reporter.join()
 
 
 def idle_capacity(cpus: int, busy: float) -> int:

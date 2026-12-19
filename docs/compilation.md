@@ -1,6 +1,6 @@
 # Compilation inputs
 
-Candidate: 0.1.30. Scope: compilation entries, compiler arguments, repository fixtures.
+Candidate: 0.1.31. Scope: compilation entries, compiler arguments, repository fixtures.
 
 ## Entry contract
 

@@ -31,6 +31,13 @@ Nested control logs remain under `.work/` and enter CI failure artifacts.
 
 Native verdict reuse: [cache inputs and controls](cache.md).
 
+## Analyzer progress
+
+During fix and check, each active clang-tidy, cppcheck or IWYU phase reports to stderr once per minute.
+Each line gives completed contexts, selected contexts and elapsed seconds since the phase started.
+Cppcheck confirms whole-program coverage after its batch returns. Counts can stay flat while a tool runs.
+Short phases stay silent. Successful stdout remains one line, `ok`.
+
 ## Child progress
 
 Every managed child uses a CPU progress window instead of a fixed wall deadline.

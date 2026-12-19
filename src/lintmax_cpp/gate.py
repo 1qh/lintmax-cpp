@@ -31,6 +31,7 @@ from .includes import includes, iwyu_arguments
 from .parallel import parallelism
 from .preprocess import preprocess_arguments
 from .process import WORK, Failure
+from .progress import phase_progress
 from .qt import generated_mapping
 from .scope import CPP, QML, Scope, discover, source_state
 
@@ -280,7 +281,7 @@ class Analysis:
             self.tools,
             self.artifacts,
             fix=self.fix,
-            completed=self.completed["clang-tidy"] if not self.fix else None,
+            completed=self.completed["clang-tidy"],
             languages=self.languages,
             applicable=self.applicable["clang-tidy"],
         )
@@ -305,23 +306,27 @@ class Analysis:
             self.entries,
             self.tools["include-what-you-use"],
             fix=self.fix,
-            completed=self.completed["IWYU"] if not self.fix else None,
+            completed=self.completed["IWYU"],
             artifacts=self.artifacts / "IWYU",
             applicable=self.applicable["IWYU"],
             dependencies=self.iwyu_dependencies,
         )
 
+    def run_phase(self, name: str, action: Callable[[], list[Finding]]) -> list[Finding]:
+        with phase_progress(name, self.completed[name], len(self.applicable[name])):
+            return attempt(name, action)
+
     def fix_native(self) -> None:
-        self.findings.extend(attempt("clang-tidy", self.tidy_action))
+        self.findings.extend(self.run_phase("clang-tidy", self.tidy_action))
         self.refresh_scope()
         if "IWYU" not in self.capability_failures:
-            self.findings.extend(attempt("IWYU", self.includes_action))
+            self.findings.extend(self.run_phase("IWYU", self.includes_action))
         self.refresh_scope()
 
     def check_native(self) -> None:
         actions = {"clang-tidy": self.tidy_action, "cppcheck": self.cppcheck_action, "IWYU": self.includes_action}
         with ThreadPoolExecutor(max_workers=parallelism().stages) as workers:
-            tasks = {workers.submit(attempt, name, action): name for name, action in actions.items()}
+            tasks = {workers.submit(self.run_phase, name, action): name for name, action in actions.items()}
             for task in as_completed(tasks):
                 name = tasks[task]
                 result = task.result()

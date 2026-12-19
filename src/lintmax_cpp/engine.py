@@ -154,15 +154,49 @@ def format_token_inventory(lines: list[str], tool: str) -> Counter[str]:
     return Counter(value for value in tokens if value and (tool != "qmlformat" or value != ";"))
 
 
-def qml_range_layout(scope: Scope, name: str, old: list[str], new: list[str]) -> list[str]:
+def qml_partial_layout(
+    old: list[str],
+    new: list[str],
+    old_keys: list[str],
+    new_keys: list[str],
+    owned: set[int],
+) -> tuple[list[str], list[int]]:
+    aligned = list(old)
+    layouts: dict[str, deque[str]] = defaultdict(deque)
+    unmatched = []
+    for kind, start, end, left, right in difflib.SequenceMatcher(a=old_keys, b=new_keys, autojunk=False).get_opcodes():
+        if kind == "equal":
+            aligned[start:end] = new[left:right]
+        elif (
+            kind == "replace"
+            and owned.issuperset(range(start, end))
+            and format_token_inventory(old[start:end], "qmlformat") == format_token_inventory(new[left:right], "qmlformat")
+        ):
+            aligned[start:end] = ["".join(new[left:right]), *([""] * (end - start - 1))]
+        else:
+            unmatched.extend(range(start, end))
+            for index in range(left, right):
+                if new_keys[index]:
+                    layouts[new_keys[index]].append(new[index])
+    blocked = []
+    for index in unmatched:
+        if layouts[old_keys[index]]:
+            aligned[index] = layouts[old_keys[index]].popleft()
+        elif index in owned and old_keys[index]:
+            blocked.append(index + 1)
+    return [aligned[index] if index in owned else line for index, line in enumerate(old)], blocked
+
+
+def qml_range_layout(scope: Scope, name: str, old: list[str], new: list[str]) -> tuple[list[str], list[int]]:
     old_keys = [qml_layout_key(line) for line in old]
     new_keys = [qml_layout_key(line) for line in new]
     if [key for key in old_keys if key] == [key for key in new_keys if key] or all(
         scope.contains(name, line) for line in range(1, len(old) + 1)
     ):
-        return new
+        return new, []
     if Counter(key for key in old_keys if key) != Counter(key for key in new_keys if key):
-        return new
+        owned = {index for index in range(len(old)) if scope.contains(name, index + 1)}
+        return qml_partial_layout(old, new, old_keys, new_keys, owned)
     layouts: dict[str, deque[tuple[int, str]]] = defaultdict(deque)
     for index, (key, line) in enumerate(zip(new_keys, new, strict=True)):
         if key:
@@ -174,10 +208,12 @@ def qml_range_layout(scope: Scope, name: str, old: list[str], new: list[str]) ->
     spans = scope.lines[name]
     for start, end in spans if spans is not None else []:
         aligned[start - 1 : end] = sorted(aligned[start - 1 : end])
-    return [line for _, line in aligned]
+    return [line for _, line in aligned], []
 
 
-def format_opcodes(old: list[str], new: list[str]) -> list[tuple[str, int, int, int, int]]:
+def format_opcodes(old: list[str], new: list[str], *, aligned: bool = False) -> list[tuple[str, int, int, int, int]]:
+    if aligned and len(old) == len(new):
+        return [("replace", i, i + 1, i, i + 1) for i, line in enumerate(old) if line != new[i]]
     opcodes = []
     for kind, start, end, new_start, new_end in difflib.SequenceMatcher(a=old, b=new, autojunk=False).get_opcodes():
         if kind == "replace" and end - start == new_end - new_start:
@@ -194,11 +230,15 @@ def scoped_format(scope: Scope, name: str, formatted: str, tool: str, *, fix: bo
     path = scope.root / name
     old = path.read_text().splitlines(keepends=True)
     new = formatted.splitlines(keepends=True)
+    aligned = False
+    blocked = []
     if tool == "qmlformat" and scope.lines[name] is not None:
-        new = qml_range_layout(scope, name, old, new)
+        layout, blocked = qml_range_layout(scope, name, old, new)
+        aligned = layout is not new
+        new = layout
     changes = []
-    findings = []
-    for kind, start, end, new_start, new_end in format_opcodes(old, new):
+    findings = [Finding(tool, name, line, "format", "format crosses changed-line boundary") for line in blocked]
+    for kind, start, end, new_start, new_end in format_opcodes(old, new, aligned=aligned):
         if kind == "equal":
             continue
         touched = list(range(start + 1, max(start + 2, end + 1)))
@@ -747,10 +787,9 @@ def tidy_note_location(
 def tidy_location(diagnostic: dict[str, Any], entry: dict[str, Any], scope: Scope | None = None) -> tuple[Path, int]:
     message = diagnostic["DiagnosticMessage"]
     notes = diagnostic.get("Notes", [])
-    if not message.get("FilePath") and not any(
-        str(note.get("Message", "")).startswith("expanded from macro") for note in notes
-    ):
-        location = tidy_note_location(notes, entry, scope)
+    if not message.get("FilePath"):
+        sources = [note for note in notes if not str(note.get("Message", "")).startswith("expanded from")]
+        location = tidy_note_location(sources, entry, scope)
         if location is not None:
             return location
     for index, note in enumerate(notes):
@@ -783,6 +822,16 @@ def tidy_location(diagnostic: dict[str, Any], entry: dict[str, Any], scope: Scop
         msg = f"unattributable diagnostic location: {path}:{offset}"
         raise Failure(msg)
     return path, line_at(path, offset)
+
+
+def tidy_abort_message(entry: dict[str, Any], result: CompletedProcess[str]) -> str:
+    errors = [
+        line
+        for line in (result.stdout + "\n" + result.stderr).splitlines()
+        if re.search(r"(?:^|: )(?:fatal )?error: ", line) and "-warnings-as-errors]" not in line
+    ]
+    detail = "\n".join(errors) or result.stderr
+    return f"{entry['file']}: compiler stopped before completing analysis\n{detail}"
 
 
 def tidy_compiler_error(entry: dict[str, Any], result: CompletedProcess[str]) -> bool:
@@ -868,21 +917,9 @@ class TidyAnalysis:
             or compiler_failed
             or any(diagnostic["DiagnosticName"] == "clang-diagnostic-error" for diagnostic in diagnostics)
         )
-        if compiler_failed:
-            self.findings.append(
-                failure(
-                    "clang-tidy",
-                    f"{entry['file']}: compiler stopped before completing analysis\n{result.stdout}{result.stderr}",
-                ),
-            )
-        if "too many errors emitted" in result.stdout + result.stderr:
+        if compiler_failed or "too many errors emitted" in result.stdout + result.stderr:
             blocked = True
-            self.findings.append(
-                failure(
-                    "clang-tidy",
-                    f"{entry['file']}: compiler stopped before completing analysis\n{result.stdout}{result.stderr}",
-                ),
-            )
+            self.findings.append(failure("clang-tidy", tidy_abort_message(entry, result)))
         if result.returncode not in {0, 1}:
             self.findings.append(failure("clang-tidy", f"exit {result.returncode}: {result.stdout}{result.stderr}"))
         if result.returncode and not diagnostics:

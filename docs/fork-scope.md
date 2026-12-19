@@ -18,7 +18,9 @@ Normalization can reorder declarations within a changed range; untouched declara
 Added QML files receive Qt's complete normalized output.
 Adjacent replacement lines receive independent scope checks.
 Safe changed edits proceed even when another formatter difference lies outside scope.
-Edits spanning changed and untouched lines remain findings because fixes cannot cross scope boundaries.
+QML alignment keeps upstream lines in place when Qt moves declarations and wraps other expressions.
+Changed lines retain their own indentation and wrapping checks because each replacement keeps its original line position.
+Other formatter edits spanning changed and untouched lines remain findings because fixes cannot cross scope boundaries.
 Partial formatter fixes preserve the token inventory because moved declarations and includes must never disappear.
 Findings name a changed line, including when a replacement starts in untouched text.
 
@@ -35,8 +37,9 @@ Clang-tidy compiler aborts block judged coverage even when their diagnostics lan
 The native Tooling failure marker comes from stderr; rendered diagnostic messages cannot supply that status.
 Exported error severity alone cannot prove cancellation because warnings promoted to errors can accompany complete analysis.
 Clang macro diagnostics use expansion sites; spelling locations inside upstream definitions cannot claim ownership of unchanged invocations.
-An empty primary location uses the invocation note preceding macro expansion notes.
-Other empty primary locations use valid source notes; any note on a changed line owns the finding.
+An empty primary location uses valid source notes, excluding macro spelling notes.
+A changed source note owns the finding even when an earlier note names an upstream line.
+Compiler aborts report hard errors separately because promoted warnings can belong entirely to upstream.
 Notes confined to generated or unchanged files contribute no finding.
 Diagnostics without a usable note remain named failures.
 Unattributable locations remain named tool failures; later diagnostics and contexts still run.
@@ -62,6 +65,8 @@ Native cache keys include tool adapters and resolved inputs; restored raw output
 
 Owner: `tests/test_fork_scope.py`.
 Three QML fixtures cover BasicTableView.qml, FlatButton.qml, and StyledMenu.qml without altering adjacent upstream declarations.
+NotationPage and PalettesPanel controls cover moved bindings, feature indentation and wrapping beside identical closing braces.
+Lifetime controls separate note ownership from compiler completion.
 Upstream style controls retain untouched layout while detecting and fixing changed layout.
 IWYU controls distinguish untouched symbol uses from changed uses and refuse edits to untouched include blocks.
 Real clang-tidy, Cppcheck, and qmllint controls retain changed defects while filtering untouched defects.

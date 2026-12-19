@@ -11,16 +11,100 @@ from subprocess import CompletedProcess
 from unittest.mock import patch
 
 import test_qt
+import yaml
 from test_engines import _EngineFixture, installed
 
 import lintmax_cpp
-from lintmax_cpp.engine import cppcheck, format_file, qmllint, scoped_format, tidy, upstream_style
+from lintmax_cpp.engine import TidyAnalysis, cppcheck, format_file, qmllint, scoped_format, tidy, upstream_style
 from lintmax_cpp.includes import apply_edits, includes
 from lintmax_cpp.process import WORK, require
 from lintmax_cpp.scope import Scope
 
 
 class ForkScopeTests(unittest.TestCase):
+    @staticmethod
+    def test_moved_upstream_binding() -> None:
+        with tempfile.TemporaryDirectory(dir=WORK) as temporary:
+            root = Path(temporary)
+            path = root / "NotationPage.qml"
+            original = 'Item {\n    name: "Panel"\n    enabled: root.visible\n    function f() { run(); }\n}\n'
+            normalized = (
+                'Item {\n    enabled: root.visible\n    name: "Panel"\n    function f() {\n        run();\n    }\n}\n'
+            )
+            path.write_text(original)
+            scope = Scope(root, {path.name: [(2, 2)]}, "base")
+            assert scoped_format(scope, path.name, normalized, "qmlformat", fix=False) == []
+            assert scoped_format(scope, path.name, normalized, "qmlformat", fix=True) == []
+            assert path.read_text() == original
+
+    @staticmethod
+    def test_misformatted_feature_binding() -> None:
+        with tempfile.TemporaryDirectory(dir=WORK) as temporary:
+            root = Path(temporary)
+            path = root / "NotationPage.qml"
+            original = 'Item {\n name:"Panel"\n    enabled: root.visible\n    function f() { run(); }\n}\n'
+            normalized = (
+                'Item {\n    enabled: root.visible\n    name: "Panel"\n    function f() {\n        run();\n    }\n}\n'
+            )
+            path.write_text(original)
+            scope = Scope(root, {path.name: [(2, 2)]}, "base")
+            findings = scoped_format(scope, path.name, normalized, "qmlformat", fix=False)
+            assert [item.line for item in findings] == [2]
+            assert scoped_format(scope, path.name, normalized, "qmlformat", fix=True) == []
+            assert path.read_text() == original.replace(' name:"Panel"', '    name: "Panel"')
+
+    @staticmethod
+    def test_feature_wrap_before_upstream_brace() -> None:
+        with tempfile.TemporaryDirectory(dir=WORK) as temporary:
+            root = Path(temporary)
+            path = root / "PalettesPanel.qml"
+            path.write_text("Item {\n    Binding {\n        value: a + b\n}\n}\n")
+            normalized = "Item {\n    Binding {\n        value: a\n               + b\n    }\n}\n"
+            scope = Scope(root, {path.name: [(3, 4)]}, "base")
+            assert scoped_format(scope, path.name, normalized, "qmlformat", fix=True) == []
+            assert path.read_text() == normalized
+
+    @staticmethod
+    def test_locationless_lifetime_notes() -> None:
+        with tempfile.TemporaryDirectory(dir=WORK) as temporary:
+            root = Path(temporary)
+            header = root / "engravingitem.h"
+            header.write_text("legacy\nfeature\n")
+            entry = {"directory": str(root), "file": "videowriter.cpp"}
+            scope = Scope(root, {entry["file"]: [(1, 1)]}, "base")
+            message = "implicit this in intra-TU function should be marked [[clang::lifetimebound]]"
+            rule = "clang-diagnostic-lifetime-safety-intra-tu-suggestions"
+            diagnostic = {
+                "DiagnosticMessage": {"FileOffset": 0, "FilePath": "", "Message": message},
+                "DiagnosticName": rule,
+                "Level": "Error",
+                "Notes": [
+                    {"FileOffset": 0, "FilePath": header.name, "Message": "param returned here"},
+                    {"FileOffset": 0, "FilePath": header.name, "Message": "expanded from macro 'CONVERT'"},
+                    {"FileOffset": 0, "FilePath": "", "Message": "expanded from here"},
+                    {"FileOffset": 7, "FilePath": header.name, "Message": "param returned here"},
+                ],
+            }
+            exported = root / "598.yaml"
+            exported.write_text(yaml.safe_dump({"Diagnostics": [diagnostic]}))
+            result = CompletedProcess([], 1, f"error: {message} [{rule},-warnings-as-errors]\n", "")
+            analysis = TidyAnalysis(scope, fix=False)
+            assert analysis.consume(entry, exported, result)
+            assert analysis.findings == []
+            scope.lines[header.name] = [(2, 2)]
+            assert analysis.consume(entry, exported, result)
+            assert [(item.path, item.line) for item in analysis.findings] == [(header.name, 2)]
+            del scope.lines[header.name]
+            result.stdout += (
+                "videowriter.cpp:962:39: error: invalid bitwise operation [clang-diagnostic-enum-enum-conversion]"
+            )
+            result.stderr = "Error while processing videowriter.cpp.\n"
+            blocked = TidyAnalysis(scope, fix=False)
+            assert not blocked.consume(entry, exported, result)
+            assert len(blocked.findings) == 1
+            assert "invalid bitwise operation" in blocked.findings[0].message
+            assert message not in blocked.findings[0].message
+
     @staticmethod
     def test_cpp_include_sorting_cannot_drop_changed_header() -> None:
         tools = installed()
@@ -236,6 +320,36 @@ class ForkMutationTests(unittest.TestCase):
     @staticmethod
     def test_scope_guards_reject_source_mutations() -> None:
         cases = {
+            "wrap": (
+                "engine.py",
+                'aligned[start:end] = ["".join(new[left:right]), *([""] * (end - start - 1))]',
+                "aligned[start:end] = new[left:right]",
+                "test_feature_wrap_before_upstream_brace",
+            ),
+            "move": (
+                "engine.py",
+                "return qml_partial_layout(old, new, old_keys, new_keys, owned)",
+                "return new, []",
+                "test_moved_upstream_binding",
+            ),
+            "binding": (
+                "engine.py",
+                "return qml_partial_layout(old, new, old_keys, new_keys, owned)",
+                "return old, []",
+                "test_misformatted_feature_binding",
+            ),
+            "notes": (
+                "engine.py",
+                "tidy_note_location(sources, entry, scope)",
+                "tidy_note_location(sources, entry, None)",
+                "test_locationless_lifetime_notes",
+            ),
+            "abort": (
+                "engine.py",
+                'detail = "\\n".join(errors) or result.stderr',
+                "detail = result.stdout + result.stderr",
+                "test_locationless_lifetime_notes",
+            ),
             "inventory": (
                 "engine.py",
                 "and format_token_inventory(old, tool) != format_token_inventory(candidate, tool)",

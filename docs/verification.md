@@ -2,7 +2,7 @@
 
 Scope: repository fixtures, fork dependency/configuration scans and single-entry reproductions.
 MuseScoreLite gating and publication remain outside this run.
-Lead owns commit and push. Candidate version: 0.1.31.
+Lead owns commit and push. Candidate version: 0.1.32.
 Context selection: [context cover](context-cover.md).
 Native adapter identities: [cache](cache.md).
 Generated diagnostic notes and raw-cache purity: `tests/test_macro_locations.py`.

@@ -1,6 +1,6 @@
 # Compilation inputs
 
-Candidate: 0.1.32. Scope: compilation entries, compiler arguments, repository fixtures.
+Candidate 0.1.33 covers compilation entries, compiler arguments and repository fixtures.
 
 ## Entry contract
 
@@ -81,7 +81,8 @@ The diagnostic adapter stores those arguments before applying strict compiler se
 Both current and baseline IWYU runs use those stored arguments; baseline path mapping covers each argument list.
 Project warning errors remain errors, and semantic errors still block IWYU completion.
 
-Clang-tidy and compiler diagnostics retain the newest accepted standard and strict warnings.
+Clang-tidy starts with the newest accepted standard and strict warnings.
+An upstream mixed-enum abort alone requires [a second complete analysis](fork-scope.md#analyzers).
 Macro diagnostic ownership follows [expansion locations](fork-scope.md#analyzers); missing locations fail without stopping sibling contexts.
 Command-only diagnostics do not judge source: missing include directories, missing sysroots, and unused command arguments remain excluded.
 Explicit include and library paths remain unchanged; missing required headers and every source diagnostic still fail.

@@ -23,6 +23,23 @@ from lintmax_cpp.scope import Scope
 
 class ForkScopeTests(unittest.TestCase):
     @staticmethod
+    def test_qml_join_requires_both_lines() -> None:
+        with tempfile.TemporaryDirectory(dir=WORK) as temporary:
+            root = Path(temporary)
+            path = root / "PaletteTree.qml"
+            original = "Item {\n    width: parent.width\n        + 1\n}\n"
+            normalized = "Item {\n    width: parent.width + 1\n}\n"
+            path.write_text(original)
+            scope = Scope(root, {path.name: [(3, 3)]}, "base")
+            assert scoped_format(scope, path.name, normalized, "qmlformat", fix=False) == []
+            assert scoped_format(scope, path.name, normalized, "qmlformat", fix=True) == []
+            assert path.read_text() == original
+            scope.lines[path.name] = [(2, 3)]
+            assert scoped_format(scope, path.name, normalized, "qmlformat", fix=False)
+            assert scoped_format(scope, path.name, normalized, "qmlformat", fix=True) == []
+            assert path.read_text() == normalized
+
+    @staticmethod
     def test_moved_upstream_binding() -> None:
         with tempfile.TemporaryDirectory(dir=WORK) as temporary:
             root = Path(temporary)

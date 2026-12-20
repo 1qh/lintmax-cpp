@@ -459,6 +459,32 @@ def include_jobs(
     return jobs
 
 
+def verify_consumers(
+    edits: dict[str, set[tuple[str, int, str]]],
+    entries: list[dict[str, Any]],
+    dependencies: dict[int, set[str]],
+) -> None:
+    headers = {
+        name
+        for name, items in edits.items()
+        if Path(name).suffix in {".h", ".hh", ".hpp", ".hxx"}
+        and any(kind == "remove" and text.startswith("#include") for kind, _, text in items)
+    }
+    for index, paths in dependencies.items():
+        plan = {name: sorted(edits[name]) for name in sorted(headers.intersection(paths))}
+        if plan:
+            for name, safe in verified_edits(entries[index], plan).items():
+                edits[name].intersection_update(safe)
+
+
+def include_findings(scope: Scope, edits: dict[str, set[tuple[str, int, str]]]) -> list[Finding]:
+    return [
+        Finding("IWYU", Path(name).relative_to(scope.root).as_posix(), line, kind, text)
+        for name, selected in edits.items()
+        for kind, line, text in sorted(selected)
+    ]
+
+
 def includes(
     scope: Scope,
     entries: list[dict[str, Any]],
@@ -520,12 +546,9 @@ def includes(
             if completed is not None:
                 completed.add(index)
             for name, items in report_edits(scope, report, old, baseline).items():
-                if fix:
-                    edits.setdefault(name, set()).update(items)
-                else:
-                    relative_name = Path(name).relative_to(scope.root).as_posix()
-                    findings.extend(Finding("IWYU", relative_name, line, kind, text) for kind, line, text in items)
-        findings.extend(apply_edits(scope, edits))
+                edits.setdefault(name, set()).update(items)
+        verify_consumers(edits, entries, dependencies or {})
+        findings.extend(apply_edits(scope, edits) if fix else include_findings(scope, edits))
     return list(dict.fromkeys(findings))
 
 

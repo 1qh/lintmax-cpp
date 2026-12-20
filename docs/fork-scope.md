@@ -20,7 +20,9 @@ Adjacent replacement lines receive independent scope checks.
 Safe changed edits proceed even when another formatter difference lies outside scope.
 QML alignment keeps upstream lines in place when Qt moves declarations and wraps other expressions.
 Changed lines retain their own indentation and wrapping checks because each replacement keeps its original line position.
-Other formatter edits spanning changed and untouched lines remain findings because fixes cannot cross scope boundaries.
+QML joins and wraps requiring untouched lines produce no finding or fix because the fork cannot edit those lines.
+The same edit wholly inside changed lines remains mandatory.
+Other formatters retain findings for edits spanning changed and untouched lines.
 Partial formatter fixes preserve the token inventory because moved declarations and includes must never disappear.
 Findings name a changed line, including when a replacement starts in untouched text.
 
@@ -33,7 +35,11 @@ Upstream retains layout ownership on the files it judges; uncovered QML still re
 ## Analyzers
 
 Clang-tidy, Cppcheck, and qmllint retain findings only at changed source locations.
-Clang-tidy compiler aborts block judged coverage even when their diagnostics land outside changed lines.
+Clang-tidy compiler aborts block coverage until analysis completes.
+An upstream bitwise operation mixing enum types can stop C++26 analysis despite compiling under the entry's standard.
+Only this error on untouched lines permits replay with the entry's explicit standard and all strict warnings.
+Keep scoped diagnostics from both runs. Require replay completion because a partial report cannot prove coverage.
+Changed enum errors, unrelated compiler errors and crashes still fail.
 The native Tooling failure marker comes from stderr; rendered diagnostic messages cannot supply that status.
 Exported error severity alone cannot prove cancellation because warnings promoted to errors can accompany complete analysis.
 Clang macro diagnostics use expansion sites; spelling locations inside upstream definitions cannot claim ownership of unchanged invocations.
@@ -67,6 +73,7 @@ Owner: `tests/test_fork_scope.py`.
 Three QML fixtures cover BasicTableView.qml, FlatButton.qml, and StyledMenu.qml without altering adjacent upstream declarations.
 NotationPage and PalettesPanel controls cover moved bindings, feature indentation and wrapping beside identical closing braces.
 Lifetime controls separate note ownership from compiler completion.
+PaletteTree joins require both lines in scope. The enum fixture in `tests/test_iwyu_diagnostics.py` checks completion and changed errors.
 Upstream style controls retain untouched layout while detecting and fixing changed layout.
 IWYU controls distinguish untouched symbol uses from changed uses and refuse edits to untouched include blocks.
 Real clang-tidy, Cppcheck, and qmllint controls retain changed defects while filtering untouched defects.

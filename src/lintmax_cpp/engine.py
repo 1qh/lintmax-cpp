@@ -164,6 +164,7 @@ def qml_partial_layout(
     aligned = list(old)
     layouts: dict[str, deque[str]] = defaultdict(deque)
     unmatched = []
+    independent = set()
     for kind, start, end, left, right in difflib.SequenceMatcher(a=old_keys, b=new_keys, autojunk=False).get_opcodes():
         if kind == "equal":
             aligned[start:end] = new[left:right]
@@ -175,6 +176,8 @@ def qml_partial_layout(
             aligned[start:end] = ["".join(new[left:right]), *([""] * (end - start - 1))]
         else:
             unmatched.extend(range(start, end))
+            if owned.issuperset(range(start, end)):
+                independent.update(range(start, end))
             for index in range(left, right):
                 if new_keys[index]:
                     layouts[new_keys[index]].append(new[index])
@@ -182,7 +185,7 @@ def qml_partial_layout(
     for index in unmatched:
         if layouts[old_keys[index]]:
             aligned[index] = layouts[old_keys[index]].popleft()
-        elif index in owned and old_keys[index]:
+        elif index in independent and old_keys[index]:
             blocked.append(index + 1)
     return [aligned[index] if index in owned else line for index, line in enumerate(old)], blocked
 
@@ -237,12 +240,14 @@ def scoped_format(scope: Scope, name: str, formatted: str, tool: str, *, fix: bo
         aligned = layout is not new
         new = layout
     changes = []
-    findings = [Finding(tool, name, line, "format", "format crosses changed-line boundary") for line in blocked]
+    findings = [Finding(tool, name, line, "format", "format differs") for line in blocked]
     for kind, start, end, new_start, new_end in format_opcodes(old, new, aligned=aligned):
         if kind == "equal":
             continue
         touched = list(range(start + 1, max(start + 2, end + 1)))
         if not any(scope.contains(name, line) for line in touched):
+            continue
+        if tool == "qmlformat" and not all(scope.contains(name, line) for line in touched):
             continue
         if fix and all(scope.contains(name, line) for line in touched):
             changes.append((start, end, new[new_start:new_end]))
@@ -635,6 +640,10 @@ def tidy_execute(
     )
     exported.unlink(missing_ok=True)
     config = tidy_config(tools["clang-tidy"], language)
+    if entry.get("lintmax-iwyu-owner"):
+        policy = json.loads(config)
+        policy["Checks"] += ",-misc-include-cleaner"
+        config = json.dumps(policy)
     cached = context_directory(
         entry,
         "clang-tidy",
@@ -941,8 +950,57 @@ class TidyAnalysis:
         return list(dict.fromkeys(self.findings))
 
 
+def enum_replay(
+    entry: dict[str, Any],
+    result: CompletedProcess[str] | Failure,
+    scope: Scope,
+) -> dict[str, Any] | None:
+    if isinstance(result, Failure) or result.returncode != 1 or not tidy_compiler_error(entry, result):
+        return None
+    errors = tidy_abort_message(entry, result).splitlines()[1:]
+    for error in errors:
+        match = re.fullmatch(
+            r"(.+):(\d+):\d+: error: invalid bitwise operation between different enumeration types .*"
+            r"\[clang-diagnostic-enum-enum-conversion\]",
+            error,
+        )
+        if not match or scope.contains(Path(match[1]), int(match[2])):
+            return None
+    original = entry.get("lintmax-iwyu-arguments", [])
+    end = original.index("--") if "--" in original else len(original)
+    standards = [arg for arg in original[:end] if arg.startswith("-std=")]
+    if not errors or not standards:
+        return None
+    arguments = list(entry["arguments"])
+    position = next((index for index, arg in enumerate(arguments) if arg.startswith("-std=")), None)
+    if position is None:
+        return None
+    arguments[position] = standards[-1]
+    return {**entry, "arguments": arguments}
+
+
+type TidyResult = tuple[dict[str, Any], Path, CompletedProcess[str] | Failure]
+
+
+def complete_unit(
+    analysis: TidyAnalysis,
+    index: int,
+    unit: TidyResult,
+    tools: dict[str, str],
+    language: str,
+) -> TidyResult:
+    entry, exported, result = unit
+    replay = enum_replay(entry, result, analysis.scope)
+    if replay is None or not exported.is_file():
+        return unit
+    for diagnostic in tidy_report(exported):
+        analysis.collect(diagnostic, entry)
+    return tidy_unit((index, replay), tools, exported.parent, [], language=language, scope=analysis.scope)
+
+
 class TidyOptions(TypedDict, total=False):
     fix: Required[bool]
+    iwyu: set[int]
     completed: set[int] | None
     languages: list[str] | None
     applicable: set[int] | None
@@ -963,6 +1021,8 @@ def tidy(
         raise Failure(msg)
     analysis = TidyAnalysis(scope, fix)
     entries = cache_entries(entries, fix=fix)
+    owners = options.get("iwyu", set())
+    entries = [{**entry, "lintmax-iwyu-owner": index in owners} for index, entry in enumerate(entries)]
     applicable = options.get("applicable")
     jobs = [(index, entry) for index, entry in enumerate(entries) if applicable is None or index in applicable]
     results = ordered_map(
@@ -978,15 +1038,18 @@ def tidy(
         lambda width: ThreadPoolExecutor(max_workers=width),
         lambda: parallelism().contexts,
     )
-    for (index, _), (entry, exported, result) in zip(jobs, results, strict=True):
+    for (index, original), unit in zip(jobs, results, strict=True):
+        language = languages[index] if languages is not None else "c++"
         try:
+            entry, exported, result = complete_unit(analysis, index, unit, tools, language)
             judged = analysis.consume(entry, exported, result)
             if judged and isinstance(result, CompletedProcess):
                 cache_tidy(entry, exported, result)
+        except (Failure, OSError, ValueError, KeyError, TypeError) as error:
+            analysis.findings.append(failure("clang-tidy", f"{original['file']}: {error}"))
+        else:
             if judged and completed is not None:
                 completed.add(index)
-        except (Failure, OSError, ValueError, KeyError, TypeError) as error:
-            analysis.findings.append(failure("clang-tidy", f"{entry['file']}: {error}"))
     return analysis.apply()
 
 

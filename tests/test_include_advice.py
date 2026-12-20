@@ -16,6 +16,7 @@ from typing_extensions import override
 import lintmax_cpp
 from lintmax_cpp.dependencies import scanner_entries
 from lintmax_cpp.engine import cppcheck_entry, cppcheck_execute, cppcheck_report, diagnostic_entry, tidy
+from lintmax_cpp.gate import Analysis
 from lintmax_cpp.headercheck import removal_required, syntax_arguments
 from lintmax_cpp.includes import (
     compiler_args,
@@ -25,6 +26,7 @@ from lintmax_cpp.includes import (
     suggestions,
     validate_report_uses,
     verified_reports,
+    verify_consumers,
 )
 from lintmax_cpp.preprocess import PreprocessPolicy, cppcheck_source, modeled_roots, preprocess_arguments
 from lintmax_cpp.process import WORK, compiler_require
@@ -47,6 +49,43 @@ class IncludeAdviceTests(unittest.TestCase):
             "file": str(self.source),
             "arguments": [self.tools["clang++"], "-std=c++17", str(self.source)],
         }
+
+    def test_associated_header_has_one_owner(self) -> None:
+        (self.root / "public.hpp").write_text("#pragma once\nstruct Public {};\n")
+        (self.root / "probe.hpp").write_text('#pragma once\n#include "public.hpp"\nPublic value();\n')
+        self.source.write_text('#include "probe.hpp"\nPublic value() { return {}; }\n')
+        scope = Scope(self.root, {self.source.name: [(2, 2)]}, "base")
+        analysis = Analysis(scope, self.tools, self.root, fix=False, coverage=None, artifacts=self.root)
+        analysis.entries = [diagnostic_entry(self.entry, "c++2c")]
+        analysis.languages = ["c++"]
+        analysis.applicable["clang-tidy"] = {0}
+        assert any(item.rule == "misc-include-cleaner" for item in analysis.tidy_action())
+        analysis.applicable["IWYU"] = {0}
+        assert not any(item.rule == "misc-include-cleaner" for item in analysis.tidy_action())
+        assert analysis.includes_action() == []
+        (self.root / "unused.hpp").write_text("#pragma once\n")
+        self.source.write_text('#include "probe.hpp"\n#include "unused.hpp"\nPublic value() { return {}; }\n')
+        scope.lines[self.source.name] = [(2, 3)]
+        assert not any(item.rule == "misc-include-cleaner" for item in analysis.tidy_action())
+        advice = analysis.includes_action()
+        assert [(item.rule, item.line) for item in advice] == [("remove", 2)], advice
+
+    def test_header_removal_requires_every_consumer(self) -> None:
+        header = self.root / "model.hpp"
+        (self.root / "interface.hpp").write_text("#pragma once\nstruct Interface { void play(); };\n")
+        header.write_text('#include "interface.hpp"\nstruct Interface;\nInterface* controller();\n')
+        self.source.write_text('#include "model.hpp"\nvoid play() { controller()->play(); }\n')
+        other = self.root / "other.cpp"
+        other.write_text('#include "model.hpp"\n')
+        entries = [
+            {**self.entry, "file": str(other), "arguments": [self.tools["clang++"], str(other)]},
+            self.entry,
+        ]
+        edits = {str(header): {("remove", 1, '#include "interface.hpp"')}}
+        verify_consumers(edits, entries, {0: {str(header)}})
+        assert edits[str(header)]
+        verify_consumers(edits, entries, {key: {str(header)} for key in (0, 1)})
+        assert not edits[str(header)]
 
     def test_unlocated_suggestions_use_changed_include_lines(self) -> None:
         self.source.write_text('#include "provider.hpp"\nint feature;\n')

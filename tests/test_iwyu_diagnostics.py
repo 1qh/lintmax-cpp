@@ -17,7 +17,7 @@ from typing_extensions import override
 import lintmax_cpp
 from lintmax_cpp.cache import cache_root
 from lintmax_cpp.dependencies import affected
-from lintmax_cpp.engine import diagnostic_entry
+from lintmax_cpp.engine import diagnostic_entry, tidy
 from lintmax_cpp.includes import cached_reports, compare_reports, compiler_args, suggestions
 from lintmax_cpp.process import WORK, Failure, compiler_require, compiler_run
 from lintmax_cpp.scope import Scope
@@ -46,6 +46,20 @@ class IwyuDiagnosticsTests(unittest.TestCase):
             "file": str(self.source),
             "arguments": [self.tools["clang++"], "-std=gnu++17", "-Wall", "-c", str(self.source)],
         }
+
+    def test_upstream_enum_requires_complete_replay(self) -> None:
+        entry = diagnostic_entry(self.original, "c++2c")
+        scope = Scope(self.root, {self.source.name: [(5, 5)]}, "base")
+        completed: set[int] = set()
+        findings = tidy(scope, [entry], self.tools, self.root, fix=False, completed=completed)
+        assert completed == {0}, findings
+        assert any(item.line == 5 for item in findings)
+        assert not any(item.rule == "failure" for item in findings)
+        scope.lines[self.source.name] = [(4, 5)]
+        completed.clear()
+        findings = tidy(scope, [entry], self.tools, self.root, fix=False, completed=completed)
+        assert not completed
+        assert any(item.rule == "clang-diagnostic-enum-enum-conversion" for item in findings)
 
     def test_project_standard_preserves_include_findings(self) -> None:
         entry = diagnostic_entry(self.original, "c++2c")

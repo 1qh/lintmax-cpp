@@ -18,6 +18,25 @@ Generated mappings remain beneath the artifact root, keyed by SDK contents, gene
 Both native and verdict cache keys include every mapping's contents.
 Mapping prerequisite failures retain IWYU attribution and their underlying cause because blocked contexts require a named tool.
 
+## Include ownership
+
+[IWYU](https://github.com/include-what-you-use/include-what-you-use/blob/0.27/README.md) accepts a symbol's exporting header in the source or its associated header.
+[Clang's cleaner](https://clang.llvm.org/extra/clang-tidy/checks/misc/include-cleaner.html) checks direct providers and unused includes in the main file.
+[Core Guidelines SF.10](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#Rs-implicit) rejects reliance on implicit includes.
+SF.11 requires self-contained headers. Neither selects a tool.
+IWYU owns shared contexts because it checks headers and maps public Qt, SDK and standard providers.
+Cleaner retains contexts outside IWYU's selection. Review ownership with each tool update.
+
+MuseScore `d6645495` supplies 50 opposing edits across 21 files compared with IWYU on `dce64416`.
+Cleaner rejects 47 requested includes. Twelve line numbers match, 32 differ and three IWYU additions have no location.
+Three missing providers reverse removals of `QtCore/qtmetamacros.h`, `io/path.h` and `io/iodevice.h`.
+The Qt spelling differs. No same-line pair occurs among the 21 current IWYU findings.
+Disagreement alone cannot establish which tool erred.
+
+In `probe.cpp`, `probe.hpp` includes `public.hpp` and declares `Public value();`.
+Cleaner demands another provider for the definition despite the associated header's explicit dependency.
+IWYU accepts this contract. A planted unused include still requires one removal.
+
 ## Required headers
 
 IWYU removal advice and clang-tidy's `misc-include-cleaner` receive compiler validation.
@@ -25,6 +44,9 @@ A virtual filesystem replaces the candidate include line with a blank line; sour
 IWYU trials include its proposed additions because replacement providers can make a removal valid.
 Trials accumulate accepted removals because two individually redundant includes can jointly provide a required definition.
 IWYU repeats validation after line scoping because an untouched addition cannot support a changed removal.
+Every selected IWYU consumer must accept merged header removals before check or fix can request them.
+Test and generated sources can compile without a definition required by another consumer.
+Both piano keyboard and notation page controllers require `playback/iplaybackcontroller.h` for member access.
 The entry's original language standard, diagnostic policy, includes, and forced includes govern each trial.
 Compiler options remain before `--`; tokens after it retain their input spelling through every adapter.
 A successful trial retains the removal finding.
@@ -43,7 +65,7 @@ void play() { owner()->play(); }
 Both headers use `#pragma once`; `owner.hpp` includes `<memory>`.
 Clang accepts the context; removing `interface.hpp` diagnoses member access into an incomplete type.
 The compiler proof retains this header while a separate unused header remains a removal finding.
-No check, family, or warning severity is disabled.
+Compiler validation retains independent unused-header findings.
 
 ## Controls
 

@@ -284,6 +284,7 @@ class Analysis:
             completed=self.completed["clang-tidy"],
             languages=self.languages,
             applicable=self.applicable["clang-tidy"],
+            iwyu=self.applicable["IWYU"],
         )
 
     def cppcheck_action(self) -> list[Finding]:

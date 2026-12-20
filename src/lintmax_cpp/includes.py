@@ -240,6 +240,9 @@ def context_reports(
     headers: list[str],
     baseline: Path,
 ) -> tuple[dict[str, list[tuple[str, int, str]]], dict[str, list[tuple[str, int, str]]]] | Exception:
+    error = entry.get("lintmax-iwyu-preparation-error")
+    if isinstance(error, Exception):
+        return error
     try:
         result = cached_reports(scope, entry, executable, headers, baseline)
     except (Failure, OSError, ValueError, KeyError, TypeError) as error:
@@ -265,13 +268,17 @@ def cached_reports(
     caller = entry
     entry = include_entry(entry, executable)
     if caller.get("lintmax-collect-dependencies"):
-        dependencies = entry.get("lintmax-cache", {}).get("dependencies")
+        dependencies = entry.get("lintmax-cache", {}).get("dependencies", entry.get("lintmax-iwyu-judged-dependencies"))
         if dependencies is None:
             arguments = [executable, "-E", "-fdirectives-only", *iwyu_arguments(entry, executable)]
             dependencies = compiler_dependencies(entry, arguments)
         entry["lintmax-iwyu-judged-dependencies"] = dependencies
         caller["lintmax-iwyu-judged-dependencies"] = dependencies
     report = suggestions(entry, executable, headers)
+    allowed = {str(scope.root / header) for header in headers}
+    for name in list(report):
+        if Path(name).suffix.lower() in {".h", ".hh", ".hpp", ".hxx"} and name not in allowed:
+            del report[name]
     caller["lintmax-hit-IWYU"] = entry.get("lintmax-hit-IWYU", False)
     validate_report_uses(scope, report)
     scoped = report_edits(scope, report, {}, baseline)
@@ -381,6 +388,13 @@ def report_edits(
     return edits
 
 
+def matches_removal(line: str, text: str) -> bool:
+    if line == text:
+        return True
+    declaration = re.fullmatch(r"(?:namespace [\w:]+ \{ )+((?:class|struct|union) \w+;)(?: \})+", text)
+    return declaration is not None and str(declaration[1]) == line and text.count("{") == text.count("}")
+
+
 def apply_edits(scope: Scope, edits: dict[str, set[tuple[str, int, str]]]) -> list[Finding]:
     findings = []
     for name, items in edits.items():
@@ -389,7 +403,7 @@ def apply_edits(scope: Scope, edits: dict[str, set[tuple[str, int, str]]]) -> li
         line_numbers = list(range(1, len(lines) + 1))
         for kind, line, text in sorted(items, key=operator.itemgetter(1), reverse=True):
             if kind == "remove":
-                if lines[line - 1].strip() != text:
+                if not matches_removal(lines[line - 1].strip(), text):
                     msg = f"IWYU removal mismatch: {name}:{line}"
                     raise Failure(msg)
                 del lines[line - 1]
@@ -485,20 +499,85 @@ def include_findings(scope: Scope, edits: dict[str, set[tuple[str, int, str]]]) 
     ]
 
 
+def header_owners(
+    root: Path,
+    headers: list[str],
+    entries: list[dict[str, Any]],
+    inventory: dict[int, set[str]],
+) -> dict[int, list[str]]:
+    paths = {str((root / name).resolve()): name for name in headers}
+    candidates: dict[str, list[int]] = {}
+    for index, inputs in inventory.items():
+        for path in paths.keys() & inputs:
+            candidates.setdefault(path, []).append(index)
+    owners: dict[int, list[str]] = {}
+    for path in sorted(candidates):
+        header = Path(path)
+
+        def priority(index: int, target: Path = header) -> tuple[bool, str, str, list[str]]:
+            entry = entries[index]
+            source = Path(entry["file"]).resolve()
+            return (
+                source.with_suffix("") != target.with_suffix(""),
+                str(source),
+                str(entry["directory"]),
+                list(entry.get("lintmax-iwyu-arguments", entry["arguments"])),
+            )
+
+        owners.setdefault(min(candidates[path], key=priority), []).append(paths[path])
+    return owners
+
+
+def prepare_owners(
+    scope: Scope,
+    headers: list[str],
+    entries: list[dict[str, Any]],
+    executable: str,
+    jobs: list[tuple[int, dict[str, Any]]],
+) -> dict[int, list[str]]:
+    if not headers or len(jobs) <= 1:
+        return {index: headers for index, _ in jobs}
+
+    def prepare(job: tuple[int, dict[str, Any]]) -> set[str]:
+        index, original = job
+        try:
+            entry = include_entry(original, executable)
+            inputs = entry.get("lintmax-cache", {}).get("dependencies")
+            if inputs is None:
+                arguments = [executable, "-E", "-fdirectives-only", *iwyu_arguments(entry, executable)]
+                inputs = compiler_dependencies(entry, arguments)
+        except (Failure, OSError, ValueError, KeyError, TypeError) as error:
+            entries[index] = {**original, "lintmax-iwyu-preparation-error": error}
+            return set()
+        entry["lintmax-iwyu-judged-dependencies"] = inputs
+        entries[index] = entry
+        return set(inputs)
+
+    scans = ordered_map(
+        prepare,
+        jobs,
+        lambda width: ThreadPoolExecutor(max_workers=width),
+        lambda: parallelism().contexts,
+    )
+    inventory = {index: inputs for (index, _), inputs in zip(jobs, scans, strict=True)}
+    return header_owners(scope.root, headers, entries, inventory)
+
+
 def includes(
     scope: Scope,
     entries: list[dict[str, Any]],
     executable: str,
     **options: Unpack[IncludeOptions],
 ) -> list[Finding]:
-    fix = options["fix"]
     completed = options.get("completed")
     artifacts = options.get("artifacts")
     applicable = options.get("applicable")
     dependencies = options.get("dependencies")
-    entries = cache_entries(entries, fix=fix)
+    entries = list(cache_entries(entries, fix=options["fix"]))
     findings = []
     headers = scope.files({".h", ".hh", ".hpp", ".hxx"})
+    if dependencies is None and headers and len(entries) > 1:
+        dependencies = {}
     with tempfile.TemporaryDirectory(prefix="lintmax-iwyu-") as temporary:
         baseline = Path(temporary) / "base"
         edits: dict[str, set[tuple[str, int, str]]] = {}
@@ -506,11 +585,12 @@ def includes(
         def record(
             job: tuple[int, dict[str, Any]],
         ) -> tuple[dict[str, list[tuple[str, int, str]]], dict[str, list[tuple[str, int, str]]]] | Exception | None:
-            index, entry = job
+            index, _ = job
+            entry = entries[index]
             if dependencies is not None:
                 entry["lintmax-collect-dependencies"] = True
             result = (
-                context_reports(scope, entry, executable, headers, baseline)
+                context_reports(scope, entry, executable, owners.get(index, []), baseline)
                 if applicable is None or index in applicable
                 else None
             )
@@ -530,6 +610,7 @@ def includes(
             return result
 
         jobs = include_jobs(entries, applicable, record)
+        owners = prepare_owners(scope, headers, entries, executable, jobs)
         results = ordered_map(
             record,
             jobs,
@@ -548,7 +629,7 @@ def includes(
             for name, items in report_edits(scope, report, old, baseline).items():
                 edits.setdefault(name, set()).update(items)
         verify_consumers(edits, entries, dependencies or {})
-        findings.extend(apply_edits(scope, edits) if fix else include_findings(scope, edits))
+        findings.extend(apply_edits(scope, edits) if options["fix"] else include_findings(scope, edits))
     return list(dict.fromkeys(findings))
 
 

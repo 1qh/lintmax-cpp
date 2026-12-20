@@ -70,6 +70,37 @@ class IncludeAdviceTests(unittest.TestCase):
         advice = analysis.includes_action()
         assert [(item.rule, item.line) for item in advice] == [("remove", 2)], advice
 
+    def check_shared_header(self, name: str) -> None:
+        header = self.root / name
+        (self.root / "provider.hpp").write_text("#pragma once\nstruct Public {};\n")
+        body = "#ifdef CLIENT\nPublic* value();\n#endif\n"
+        header.write_text("struct Public;\n" + body)
+        self.source.write_text(f'#include "{name}"\n')
+        other = self.root / ("client.cpp" if name == "probe.hpp" else "viewer.cpp")
+        other.write_text(f'#include "provider.hpp"\n#define CLIENT\n#include "{name}"\n')
+        client = {**self.entry, "file": str(other), "arguments": [self.tools["clang++"], str(other)]}
+        scope = Scope(self.root, {name: None}, None)
+        executable = self.tools["include-what-you-use"]
+        assert includes(scope, [client, self.entry], executable, fix=True) == []
+        assert header.read_text() == body
+        advice = includes(scope, [self.entry, client], executable, fix=False)
+        assert advice == [], advice
+
+    def test_shared_associated_header_converges(self) -> None:
+        self.check_shared_header("probe.hpp")
+
+    def test_shared_standalone_header_converges(self) -> None:
+        self.check_shared_header("shared.hpp")
+
+    def test_namespace_removal_preserves_adjacent_lines(self) -> None:
+        header = self.root / "probe.hpp"
+        header.write_text("namespace outer::inner {\nclass Public;\nclass Keep;\n}\n")
+        self.source.write_text('#include "probe.hpp"\n')
+        scope = Scope(self.root, {header.name: [(2, 2)]}, "base")
+        executable = self.tools["include-what-you-use"]
+        assert includes(scope, [self.entry], executable, fix=True) == []
+        assert header.read_text() == "namespace outer::inner {\nclass Keep;\n}\n"
+
     def test_header_removal_requires_every_consumer(self) -> None:
         header = self.root / "model.hpp"
         (self.root / "interface.hpp").write_text("#pragma once\nstruct Interface { void play(); };\n")

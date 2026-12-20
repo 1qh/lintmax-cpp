@@ -37,6 +37,33 @@ In `probe.cpp`, `probe.hpp` includes `public.hpp` and declares `Public value();`
 Cleaner demands another provider for the definition despite the associated header's explicit dependency.
 IWYU accepts this contract. A planted unused include still requires one removal.
 
+## Shared headers
+
+[IWYU 0.27](https://github.com/include-what-you-use/include-what-you-use/blob/0.27/README.md#L309-L314) reports the input source and its associated headers by default.
+Its manual, `include-what-you-use(1)`, describes `--check_also` under Options and `IWYU pragma: associated` under Pragma Comments.
+Each extra glob adds matching files to the default reports.
+The pragma can associate a differently named header. The source can rely on includes from its associated header.
+`--no_comments` suppresses symbol explanations after includes. It cannot change file selection.
+The parser strips explanations and retains line locations.
+`--mapping_file` supplies provider rules. `--export_mappings` exports internal rules. Neither selects a reporting source.
+
+Each scoped header has one vote among [selected contexts](context-cover.md) whose IWYU dependencies contain it.
+Prefer the source with the same resolved directory and stem because module names can repeat.
+Break ties by resolved source path, working directory and original IWYU argument list, in lexical order.
+Use that same order for unpaired headers because IWYU requires a compilation context and worker order can vary.
+Only the owner receives the header's `--check_also` glob. Discard implicit header reports from other sources.
+Every selected source retains its own findings and dependency coverage.
+For single-entry reproductions, compute owners across the selected inventory first. Give each replay its source and owned headers.
+An isolated inventory makes its sole consumer the fallback owner.
+
+MuseScore supplies seven shared headers across 17 inputs. Fourteen inputs disagree with applied advice from other contexts.
+The owner decides additions and removals because each consumer exposes a different set of uses.
+Two real IWYU fixtures cover paired and unpaired headers. Both reverse the entry order after applying edits.
+Giving both sources every header restores a removed `struct Public;` on the second pass.
+IWYU wraps a forward declaration in namespaces when printing a removal.
+Fix accepts the exact class, struct or union declaration on the reported line inside those wrappers.
+The namespace and adjacent declarations stay untouched. A different declaration still blocks the edit.
+
 ## Required headers
 
 IWYU removal advice and clang-tidy's `misc-include-cleaner` receive compiler validation.
@@ -44,7 +71,7 @@ A virtual filesystem replaces the candidate include line with a blank line; sour
 IWYU trials include its proposed additions because replacement providers can make a removal valid.
 Trials accumulate accepted removals because two individually redundant includes can jointly provide a required definition.
 IWYU repeats validation after line scoping because an untouched addition cannot support a changed removal.
-Every selected IWYU consumer must accept merged header removals before check or fix can request them.
+Every selected IWYU consumer must compile with proposed header include removals before check or fix can request them.
 Test and generated sources can compile without a definition required by another consumer.
 Both piano keyboard and notation page controllers require `playback/iplaybackcontroller.h` for member access.
 The entry's original language standard, diagnostic policy, includes, and forced includes govern each trial.

@@ -2,6 +2,16 @@
 
 Each project owns `.work/lintmax-cpp/cache/`; its local `.gitignore` ignores every cache artifact.
 Tracked inputs and conflicting ignore files block cache creation because check must preserve project source.
+Each gate locks its project cache across fix, check and report writing because workers share result paths.
+Successful reads and atomic writes register result directories in the current run's set.
+After a clean verdict and requested report, the gate removes every result directory outside that set.
+Findings, failed reports and interruptions before cleanup preserve prior entries.
+File times never determine retention.
+Each Cppcheck program shares native build data across its reports.
+Cleanup removes unused reports individually and removes the whole program when no report survives.
+The stderr summary counts distinct results kept and evicted, plus logical file bytes removed, including discarded native data.
+Clean stdout stays exactly `ok`.
+
 Clang's dependency scan still resolves every compilation context before lookup because include resolution can change without edits to existing files.
 Each distinct resolved source or header receives one content hash per analysis, including system and forced includes.
 
@@ -84,6 +94,8 @@ Per-context artifacts record cache hits; native stdout, XML, and dependency mani
 
 Owner: `src/lintmax_cpp/cache.py`; adapters: `engine.py`, `includes.py`, `preprocess.py`, and `gate.py`.
 Controls: `tests/test_cache.py`.
+Retention controls remove cleanup, omit read or write registration, and force cleanup on interruption or findings.
+Each mutation must fail its fixture before copy restoration passes.
 Adapter controls: `tests/test_cache_adapters.py`; shared implementation hashing must fail both isolation and reporting reuse checks.
 
 Three contexts include two headers; a planted null dereference in the shared header invalidates exactly two contexts for each native tool.

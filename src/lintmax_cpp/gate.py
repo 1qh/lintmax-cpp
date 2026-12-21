@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, Unpack
 
-from .cache import cache_root, context_identity, executable_digest, input_digest
+from .cache import cache_root, cache_run, context_identity, executable_digest, input_digest
 from .context_cover import covering_indices
 from .dependencies import affected, prepare_contexts
 from .engine import (
@@ -55,6 +55,7 @@ NATIVE_STAGES = ("clang-tidy", "cppcheck", "IWYU")
 class GateOptions(TypedDict):
     fix: bool
     coverage: NotRequired[dict[str, Any] | None]
+    report: NotRequired[Callable[[list[Finding], dict[str, int | None]], None]]
 
 
 def attempt(tool: str, action: Callable[[], list[Finding]]) -> list[Finding]:
@@ -481,7 +482,7 @@ def analyze(
     return Analysis(scope, tools, build, fix, coverage).run()
 
 
-def gate(
+def _evaluate(
     root: Path,
     base: str | None,
     head: str | None,
@@ -524,3 +525,20 @@ def gate(
         for name in STAGES
     }
     return findings, result
+
+
+def gate(
+    root: Path,
+    base: str | None,
+    head: str | None,
+    build: Path,
+    tools: dict[str, str],
+    **options: Unpack[GateOptions],
+) -> tuple[list[Finding], dict[str, int | None]]:
+    with cache_run(root) as evict:
+        findings, counts = _evaluate(root, base, head, build, tools, **options)
+        if "report" in options:
+            options["report"](findings, counts)
+        if not findings:
+            evict()
+        return findings, counts

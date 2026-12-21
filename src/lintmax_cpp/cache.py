@@ -5,7 +5,9 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
+import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -16,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from .process import Failure, compiler_environment, require
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Callable, Generator
 
 SOURCE_CONTRACT = {
     path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(Path(__file__).parent.glob("*.py"))
@@ -42,7 +44,7 @@ def validate_source_contract() -> None:
 @contextmanager
 def locked(directory: Path) -> Generator[None]:
     deadline = time.monotonic() + 1200
-    with (directory / ".lock").open("w") as lock:
+    with (directory / ".lock").open("a") as lock:
         while True:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -207,7 +209,7 @@ def validate_inputs(entry: dict[str, Any]) -> None:
 
 def cache_root(root: Path) -> Path:
     directory = root / ".work/lintmax-cpp/cache"
-    if not directory.resolve().is_relative_to(root.resolve()):
+    if directory.resolve() != root.resolve() / ".work/lintmax-cpp/cache":
         msg = f"native cache escapes project work folder: {directory}"
         raise Failure(msg)
     if (root / ".git").exists():
@@ -246,6 +248,59 @@ def context_directory(entry: dict[str, Any], tool: str, executable: str, config:
     return directory
 
 
+_ACTIVE: dict[Path, set[Path]] = {}
+
+
+def _record(directory: Path) -> None:
+    parent = directory.parent.parent
+    root = parent.parent if parent.name == "cppcheck-program" else parent
+    active = _ACTIVE.get(root)
+    if active is not None:
+        active.add(directory)
+
+
+def _keys(folder: Path) -> Generator[Path]:
+    if folder.is_dir(follow_symlinks=False):
+        for path in folder.iterdir():
+            if re.fullmatch(r"[0-9a-f]{64}", path.name) and path.is_dir(follow_symlinks=False):
+                yield path
+
+
+def _discard(directory: Path) -> int:
+    size = sum(path.lstat().st_size for path in directory.rglob("*") if not path.is_dir(follow_symlinks=False))
+    shutil.rmtree(directory)
+    return size
+
+
+def _evict(root: Path, active: set[Path]) -> None:
+    stale = {
+        path
+        for tool in ("clang-tidy", "IWYU", "IWYU-verdict", "cover", "preprocess")
+        for path in _keys(root / tool)
+        if path not in active
+    }
+    programs = {path.parent for path in active}
+    for program in _keys(root / "cppcheck-program"):
+        stale.update(path for path in _keys(program) if path not in active)
+    freed = sum(_discard(path) for path in stale)
+    for program in _keys(root / "cppcheck-program"):
+        if program not in programs:
+            freed += _discard(program)
+    sys.stderr.write(f"cache: {len(active)} entries kept, {len(stale)} entries evicted, {freed} bytes freed\n")
+
+
+@contextmanager
+def cache_run(project: Path) -> Generator[Callable[[], None]]:
+    root = cache_root(project)
+    with locked(root):
+        active: set[Path] = set()
+        _ACTIVE[root] = active
+        try:
+            yield lambda: _evict(root, active)
+        finally:
+            del _ACTIVE[root]
+
+
 def read_result(directory: Path | None) -> dict[str, Any] | None:
     if directory is None or not (directory / "result.json").exists():
         return None
@@ -257,6 +312,7 @@ def read_result(directory: Path | None) -> dict[str, Any] | None:
     if not isinstance(result, dict):
         msg = f"invalid native cache schema: {directory}"
         raise Failure(msg)
+    _record(directory)
     return result
 
 
@@ -270,5 +326,6 @@ def write_result(directory: Path | None, result: dict[str, Any]) -> None:
     try:
         validate_source_contract()
         temporary.replace(directory / "result.json")
+        _record(directory)
     finally:
         temporary.unlink(missing_ok=True)

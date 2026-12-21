@@ -228,6 +228,13 @@ class FormattingTests(_EngineFixture):
             code = main(["check", str(self.root), "--build", str(self.build)])
         assert code == 0, errors.getvalue()
         assert output.getvalue() == "ok\n"
+        self.assert_gate_output(errors.getvalue())
+        sys.stdout.write(
+            ("full gate: format defect red; check read-only; fix restores green; CLI prints one ok; coverage complete\n"),
+        )
+        sys.stdout.flush()
+
+    def assert_gate_output(self, errors: str) -> None:
         expected = json.loads((WORK / "cache/toolchain.json").read_text())
         upstream = json.loads((WORK / "cache/upstream.json").read_text())
         lag = [
@@ -235,11 +242,12 @@ class FormattingTests(_EngineFixture):
             for name, version in sorted(expected.items())
             if tuple(map(int, upstream[name].split("."))) > tuple(map(int, version.split(".")))
         ]
-        assert errors.getvalue() == ("lintmax-cpp: info: Homebrew release lag: " + " | ".join(lag) + "\n" if lag else "")
-        sys.stdout.write(
-            ("full gate: format defect red; check read-only; fix restores green; CLI prints one ok; coverage complete\n"),
+        kept = len(list((self.root / ".work/lintmax-cpp/cache").rglob("result.json")))
+        assert kept > 0
+        assert errors == (
+            ("lintmax-cpp: info: Homebrew release lag: " + " | ".join(lag) + "\n" if lag else "")
+            + f"cache: {kept} entries kept, 0 entries evicted, 0 bytes freed\n"
         )
-        sys.stdout.flush()
 
     def test_source_changes_invalidate_every_count(self) -> None:
 

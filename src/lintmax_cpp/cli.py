@@ -4,7 +4,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import __version__
 from .engine import QML_COMPILER_EXCEPTIONS, STYLE, TIDY_CONFIG, TIDY_LANGUAGE_EXCEPTIONS, TOOL_LANGUAGE_LIMITS
@@ -12,6 +12,9 @@ from .gate import gate
 from .process import WORK, Failure, require
 from .toolchain import ensure_latest, qml_categories
 from .update import self_update
+
+if TYPE_CHECKING:
+    from .engine import Finding
 
 
 def _policy() -> dict[str, Any]:
@@ -64,16 +67,10 @@ def _execute(args: argparse.Namespace) -> int:
         return 0
     root = Path(args.path).resolve()
     coverage: dict[str, Any] = {}
-    findings, counts = gate(
-        root,
-        args.base,
-        args.head,
-        (args.build or root / "build.release").resolve(),
-        tools,
-        fix=args.command == "fix",
-        coverage=coverage,
-    )
-    if args.report:
+
+    def report(findings: list[Finding], counts: dict[str, int | None]) -> None:
+        if not args.report:
+            return
         args.report.write_text(
             json.dumps(
                 {
@@ -87,6 +84,17 @@ def _execute(args: argparse.Namespace) -> int:
             )
             + "\n",
         )
+
+    findings, _ = gate(
+        root,
+        args.base,
+        args.head,
+        (args.build or root / "build.release").resolve(),
+        tools,
+        fix=args.command == "fix",
+        coverage=coverage,
+        report=report,
+    )
     if findings:
         for finding in findings:
             sys.stderr.write(finding.text() + "\n")

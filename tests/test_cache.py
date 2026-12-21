@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -18,11 +20,21 @@ from test_engines import _EngineFixture
 from typing_extensions import override
 
 import lintmax_cpp
-from lintmax_cpp.cache import cache_root, context_directory, context_identity, file_digest, input_digest, validate_inputs
+from lintmax_cpp.cache import (
+    cache_root,
+    context_directory,
+    context_identity,
+    digest,
+    file_digest,
+    input_digest,
+    read_result,
+    validate_inputs,
+    write_result,
+)
 from lintmax_cpp.dependencies import compiler_dependencies
 from lintmax_cpp.engine import Finding, cppcheck_execute, tidy
 from lintmax_cpp.engine import run as native_run
-from lintmax_cpp.gate import analyze
+from lintmax_cpp.gate import analyze, gate
 from lintmax_cpp.preprocess import PreprocessPolicy, cppcheck_models, cppcheck_source, preprocess_arguments
 from lintmax_cpp.process import WORK, Failure, require
 from lintmax_cpp.scope import Scope
@@ -335,7 +347,64 @@ class CacheIdentityTests(unittest.TestCase):
                 assert context_directory(entry, "clang-tidy", "compiler", {"mapping": "one"}) is not None
 
 
+class RetentionTests(unittest.TestCase):
+    @staticmethod
+    def test_retain_working_set() -> None:
+        with tempfile.TemporaryDirectory(dir=WORK) as temporary:
+            root = Path(temporary)
+            cache = cache_root(root)
+            program = cache / "cppcheck-program" / digest("binary")
+            reused = program / digest("report")
+            stale = program / digest("previous")
+            old = cache / "clang-tidy" / digest("old")
+            new = cache / "clang-tidy" / digest("new")
+            for directory in (reused, stale, old, new):
+                directory.mkdir(parents=True)
+            for directory in (reused, stale, old):
+                write_result(directory, {})
+            (old / "log").write_bytes(b"abc")
+            errors = io.StringIO()
+
+            def evaluate(*_args: object, **_options: object) -> tuple[list[Finding], dict[str, int | None]]:
+                assert read_result(reused) == {}
+                write_result(new, {})
+                return [], {}
+
+            with patch("lintmax_cpp.gate._evaluate", evaluate), contextlib.redirect_stderr(errors):
+                gate(root, None, None, root, {}, fix=False)
+            assert not old.exists(), "unused entry retained"
+            assert not stale.exists(), "unused report retained"
+            assert read_result(reused) == {}, "read entry lost"
+            assert read_result(new) == {}, "written entry lost"
+            assert errors.getvalue() == "cache: 2 entries kept, 2 entries evicted, 7 bytes freed\n"
+
+    @staticmethod
+    def test_retain_after_abort() -> None:
+        with tempfile.TemporaryDirectory(dir=WORK) as temporary:
+            root = Path(temporary)
+            old = cache_root(root) / "cover" / digest("previous")
+            old.mkdir(parents=True)
+            write_result(old, {})
+            with patch("lintmax_cpp.gate._evaluate", side_effect=KeyboardInterrupt), pytest.raises(KeyboardInterrupt):
+                gate(root, None, None, root, {}, fix=False)
+            assert read_result(old) == {}, "interrupted run evicted"
+            with patch("lintmax_cpp.gate._evaluate", return_value=(["failure"], {})):
+                gate(root, None, None, root, {}, fix=False)
+            assert read_result(old) == {}, "failed run evicted"
+
+
 class CacheMutationTests(unittest.TestCase):
+    @staticmethod
+    def test_retention_mutations() -> None:
+        for module, before, after, test, diagnostic in (
+            ("gate.py", "            evict()", "            pass", "working_set", "unused entry retained"),
+            ("cache.py", "_record(directory)\n    return result", "return result", "working_set", "read entry lost"),
+            ("cache.py", "        _record(directory)", "        pass", "working_set", "written entry lost"),
+            ("cache.py", "del _ACTIVE[root]", "_evict(root, active)", "after_abort", "interrupted run evicted"),
+            ("gate.py", "if not findings:\n            evict()", "evict()", "after_abort", "failed run evicted"),
+        ):
+            CacheMutationTests.assert_cache_mutation((module, before, after, f"test_retain_{test}", diagnostic))
+
     @staticmethod
     def test_empty_marker_guard_detects_source_mutation() -> None:
         CacheMutationTests.assert_cache_mutation((

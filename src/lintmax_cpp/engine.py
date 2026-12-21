@@ -623,12 +623,21 @@ def cache_tidy(entry: dict[str, Any], exported: Path, result: CompletedProcess[s
     )
 
 
+def recursion_crash(result: CompletedProcess[str] | Failure) -> bool:
+    if isinstance(result, Failure) or result.returncode in {0, 1}:
+        return False
+    output = result.stdout + result.stderr
+    return "ASTMatcher: Processing 'misc-no-recursion'" in output and "NoRecursionCheck::handleSCC" in output
+
+
 def tidy_execute(
     job: tuple[int, dict[str, Any]],
     tools: dict[str, str],
     folder: Path,
     _line_filter: list[dict[str, Any]],
     language: str = "c++",
+    *,
+    replay_crash: bool = False,
 ) -> tuple[dict[str, Any], Path, CompletedProcess[str] | Failure]:
     index, entry = job
     compilation = {**entry, "arguments": read_arguments(entry["arguments"], Path(entry["directory"]))}
@@ -640,6 +649,10 @@ def tidy_execute(
     )
     exported.unlink(missing_ok=True)
     config = tidy_config(tools["clang-tidy"], language)
+    if replay_crash:
+        policy = json.loads(config)
+        policy["Checks"] += ",-misc-no-recursion"
+        config = json.dumps(policy)
     if entry.get("lintmax-iwyu-owner"):
         policy = json.loads(config)
         policy["Checks"] += ",-misc-include-cleaner"
@@ -680,6 +693,7 @@ def tidy_execute(
 
 
 class TidyUnitOptions(TypedDict, total=False):
+    replay_crash: bool
     language: str
     scope: Scope | None
 
@@ -694,7 +708,9 @@ def tidy_unit(
     language = options.get("language", "c++")
     scope = options.get("scope")
     try:
-        result = tidy_execute(job, tools, folder, line_filter, language)
+        result = tidy_execute(job, tools, folder, line_filter, language, replay_crash=options.get("replay_crash", False))
+        if recursion_crash(result[2]):
+            return result
         if result[1].is_file():
             shutil.copyfile(result[1], result[1].parent / "native-fixes.yaml")
         validate_tidy_removals(result[0], result[1], scope)
@@ -998,6 +1014,39 @@ def complete_unit(
     return tidy_unit((index, replay), tools, exported.parent, [], language=language, scope=analysis.scope)
 
 
+def judge_unit(
+    analysis: TidyAnalysis,
+    index: int,
+    unit: TidyResult,
+    tools: dict[str, str],
+    language: str,
+) -> bool:
+    entry, exported, result = complete_unit(analysis, index, unit, tools, language)
+    if isinstance(result, CompletedProcess) and recursion_crash(result):
+        analysis.findings.append(
+            failure(
+                "clang-tidy",
+                f"misc-no-recursion crashed (exit {result.returncode}) https://github.com/llvm/llvm-project/issues/254758\n"
+                f"{entry['file']}\n{result.stdout}{result.stderr}",
+            ),
+        )
+        retry = tidy_unit(
+            (index, entry),
+            tools,
+            exported.parent,
+            [],
+            language=language,
+            scope=analysis.scope,
+            replay_crash=True,
+        )
+        analysis.consume(*retry)
+        return False
+    judged = analysis.consume(entry, exported, result)
+    if judged and isinstance(result, CompletedProcess):
+        cache_tidy(entry, exported, result)
+    return judged
+
+
 class TidyOptions(TypedDict, total=False):
     fix: Required[bool]
     iwyu: set[int]
@@ -1041,10 +1090,7 @@ def tidy(
     for (index, original), unit in zip(jobs, results, strict=True):
         language = languages[index] if languages is not None else "c++"
         try:
-            entry, exported, result = complete_unit(analysis, index, unit, tools, language)
-            judged = analysis.consume(entry, exported, result)
-            if judged and isinstance(result, CompletedProcess):
-                cache_tidy(entry, exported, result)
+            judged = judge_unit(analysis, index, unit, tools, language)
         except (Failure, OSError, ValueError, KeyError, TypeError) as error:
             analysis.findings.append(failure("clang-tidy", f"{original['file']}: {error}"))
         else:

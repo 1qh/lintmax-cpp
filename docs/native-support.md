@@ -18,6 +18,10 @@ __attribute__((objc_root_class))
 Clang accepts this input. `clang-tidy --checks=-*,misc-no-recursion` crashes with signal 11.
 C and C++ recursion remain checked. Objective-C++ on LLVM 23.1.7 uses the [documented exception](objc-dispatch.md).
 A crash from any enabled check cannot count as a completed analysis.
+LLVM 23.1.8 crashes in [NoRecursionCheck::handleSCC](https://github.com/llvm/llvm-project/issues/254758).
+The gate reports the check, file, exit status and upstream issue.
+It reruns only that context with the remaining checks to collect their findings.
+Neither result earns completion or enters the verdict cache.
 
 ## Language applicability
 

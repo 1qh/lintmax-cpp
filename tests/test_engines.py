@@ -1002,6 +1002,29 @@ class CoverageTests(_EngineFixture):
         )
         sys.stdout.flush()
 
+    def check_dispatch_crash(self, objc: Path) -> None:
+        saved = self.root / "dispatch.saved"
+        shutil.copyfile(objc, saved)
+        objc.write_text(saved.read_text(encoding="utf-8") + "int exposed_global = 1;\n", encoding="utf-8")
+        try:
+            coverage = {}
+            findings, _ = gate(self.root, None, None, self.build, self.tools, fix=False, coverage=coverage)
+            failures = [item.message for item in findings if item.tool == "clang-tidy" and item.rule == "failure"]
+            assert coverage["clang-tidy"]["judged_count"] == 1, str(findings)
+            assert coverage["clang-tidy"]["failures"], str(findings)
+            assert any(
+                "misc-no-recursion" in message
+                and "dispatch.mm" in message
+                and "https://github.com/llvm/llvm-project/issues/254758" in message
+                for message in failures
+            ), str(failures)
+            assert any(
+                item.path == "dispatch.mm" and item.rule == "cppcoreguidelines-avoid-non-const-global-variables"
+                for item in findings
+            ), str(findings)
+        finally:
+            shutil.copyfile(saved, objc)
+
     def test_native_language_applicability_and_dispatch_exception(self) -> None:
         evidence = (Path(__file__).parents[1] / "docs/objc-dispatch.md").read_text()
         source = evidence.split("```objc\n", 1)[1].split("\n```", 1)[0] + "\n"
@@ -1023,6 +1046,9 @@ class CoverageTests(_EngineFixture):
         (self.root / ".gitignore").write_text("build/\n")
         require(["git", "init", "--quiet"], self.root)
         require(["git", "add", "--", ".gitignore", "CMakeLists.txt", "main.cpp", "dispatch.mm", "Probe.qml"], self.root)
+        if tool_version("clang-tidy", self.tools["clang-tidy"]) == "23.1.8":
+            self.check_dispatch_crash(objc)
+            objc.write_text(source.replace("[target visit:nullptr]", "[(Leaf*)target visit:nullptr]"), encoding="utf-8")
         coverage = {}
         findings, counts = gate(self.root, None, None, self.build, self.tools, fix=False, coverage=coverage)
         assert coverage["clang-tidy"]["judged_count"] == 2, str(findings)

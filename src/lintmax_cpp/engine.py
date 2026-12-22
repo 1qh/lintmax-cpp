@@ -37,7 +37,7 @@ from .compilation import normalize_entry
 from .headercheck import removal_required
 from .parallel import ordered_map, parallelism
 from .preprocess import PreprocessPolicy, cached_source, canonical_path, cppcheck_models
-from .process import Failure, require
+from .process import EVIDENCE, Failure, command_log, require
 from .process import compiler_run as run
 from .read_mode import parser_identity, read_arguments
 from .scope import CPP, QML, Scope, run_exists
@@ -487,6 +487,8 @@ def upstream_style(
         result = style_run(tools, clone, script, scan)
         findings, had_diff = style_findings(scope, clone, targets, fix=fix)
         if result.returncode and (not had_diff or "Code style is incorrect" not in result.stdout + result.stderr):
+            if EVIDENCE.get() is not None:
+                command_log(result, clone)
             findings.append(failure("upstream-style", result.stdout + result.stderr))
         return findings
 
@@ -1023,6 +1025,9 @@ def judge_unit(
 ) -> bool:
     entry, exported, result = complete_unit(analysis, index, unit, tools, language)
     if isinstance(result, CompletedProcess) and recursion_crash(result):
+        if EVIDENCE.get() is not None:
+            log = command_log(result, Path(entry["directory"]))
+            shutil.copyfile(exported.parent / "compile_commands.json", log.with_suffix(".json"))
         analysis.findings.append(
             failure(
                 "clang-tidy",
@@ -1044,6 +1049,9 @@ def judge_unit(
     judged = analysis.consume(entry, exported, result)
     if judged and isinstance(result, CompletedProcess):
         cache_tidy(entry, exported, result)
+    elif isinstance(result, CompletedProcess) and EVIDENCE.get() is not None:
+        log = command_log(result, Path(entry["directory"]))
+        shutil.copyfile(exported.parent / "compile_commands.json", log.with_suffix(".json"))
     return judged
 
 
@@ -1344,9 +1352,16 @@ def cppcheck_batch(
     completed = options.get("completed")
     blocked_contexts = options.get("blocked_contexts")
     result = cppcheck_run(entries, tools, folder)
-    errors = cppcheck_report(result)
-    findings = cppcheck_findings(scope, errors)
-    attempted, attributed, attributable = cppcheck_coverage(result, entries, errors)
+    try:
+        errors = cppcheck_report(result)
+        findings = cppcheck_findings(scope, errors)
+        attempted, attributed, attributable = cppcheck_coverage(result, entries, errors)
+    except Failure:
+        if EVIDENCE.get() is not None:
+            command_log(result, folder)
+        raise
+    if EVIDENCE.get() is not None and any(item.rule == "failure" for item in findings):
+        command_log(result, folder)
     if attributable:
         if completed is not None:
             completed.update(attempted - attributed)
@@ -1688,5 +1703,13 @@ def qmllint(scope: Scope, tools: dict[str, str], *, fix: bool, build: Path | Non
     analysis = QmlAnalysis(scope, version, fix)
     for name in scope.files(QML):
         result = run([*args, str(scope.root / name)], scope.root)
-        analysis.consume(name, result)
+        start = len(analysis.findings)
+        try:
+            analysis.consume(name, result)
+        except Failure:
+            if EVIDENCE.get() is not None:
+                command_log(result, scope.root)
+            raise
+        if EVIDENCE.get() is not None and any(item.rule == "failure" for item in analysis.findings[start:]):
+            command_log(result, scope.root)
     return analysis.findings

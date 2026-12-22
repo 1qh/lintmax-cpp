@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from .cache import executable_digest, executable_path
 from .native_kind import native_command_kind
 from .parallel import ordered_map, parallelism
-from .process import WORK, Failure
+from .process import WORK, Failure, evidence_directory
 from .process import compiler_require as require
 from .process import compiler_run as run
 from .read_mode import option_parser, read_arguments
@@ -177,6 +177,7 @@ def native_dependency_record(
         try:
             record["dependencies"] = compiler_dependencies(entry, arguments, details=record)
         except Failure as error:
+            path = evidence_directory(path.parent) / path.name
             record["error"] = str(error)
             failures.append(f"{tool}: {error}; compilation context {entry['file']}; reproduction {path}")
         records[tool] = record

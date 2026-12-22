@@ -1,15 +1,21 @@
 from __future__ import annotations
 
 import json
+import os
+import re
+import shutil
 import tempfile
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, Unpack
 
-from .cache import cache_root, cache_run, context_identity, executable_digest, input_digest
+import psutil
+
+from .cache import cache_root, cache_run, context_identity, executable_digest, input_digest, locked
 from .context_cover import covering_indices
 from .dependencies import affected, prepare_contexts
 from .engine import (
@@ -30,7 +36,7 @@ from .engine import (
 from .includes import includes, iwyu_arguments
 from .parallel import parallelism
 from .preprocess import preprocess_arguments
-from .process import WORK, Failure
+from .process import EVIDENCE, WORK, Failure
 from .progress import phase_progress
 from .qt import generated_mapping
 from .scope import CPP, QML, Scope, discover, source_state
@@ -88,7 +94,7 @@ class Analysis:
     build: Path
     fix: bool
     coverage: dict[str, Any] | None
-    artifacts: Path = field(default_factory=lambda: Path(tempfile.mkdtemp(prefix="analysis-", dir=WORK)))
+    artifacts: Path
     completed: dict[str, set[int]] = field(default_factory=lambda: {name: set() for name in NATIVE_STAGES})
     applicable: dict[str, set[int]] = field(default_factory=lambda: {name: set() for name in NATIVE_STAGES})
     language_applicable: dict[str, set[int]] = field(default_factory=dict)
@@ -106,7 +112,6 @@ class Analysis:
             return
         self.coverage.update({
             name: {
-                "artifacts": str(self.artifacts),
                 "context_indices": [],
                 "eligible": self.scope.files(STAGE_LANGUAGES[name], include_deletions=name == "upstream-style"),
                 "judged": [],
@@ -328,7 +333,9 @@ class Analysis:
     def check_native(self) -> None:
         actions = {"clang-tidy": self.tidy_action, "cppcheck": self.cppcheck_action, "IWYU": self.includes_action}
         with ThreadPoolExecutor(max_workers=parallelism().stages) as workers:
-            tasks = {workers.submit(self.run_phase, name, action): name for name, action in actions.items()}
+            tasks = {
+                workers.submit(copy_context().run, self.run_phase, name, action): name for name, action in actions.items()
+            }
             for task in as_completed(tasks):
                 name = tasks[task]
                 result = task.result()
@@ -471,6 +478,27 @@ class Analysis:
         return list(dict.fromkeys(self.findings))
 
 
+def sweep_scratch() -> None:
+    with locked(WORK):
+        for path in WORK.glob("analysis-*"):
+            owner = re.fullmatch(r"analysis-([1-9][0-9]{0,8})-[a-z0-9_]{8}", path.name)
+            if owner and path.is_dir(follow_symlinks=False) and not psutil.pid_exists(int(owner[1])):
+                shutil.rmtree(path)
+
+
+def retain_failures(analysis: Analysis, findings: list[Finding], record: Path) -> None:
+    failures = [item for item in findings if not analysis.fix or item.rule == "failure"]
+    if not failures:
+        if record.exists():
+            shutil.rmtree(record)
+        return
+    record.mkdir(parents=True, exist_ok=True)
+    (record / "failures.json").write_text(json.dumps([item.__dict__ for item in failures], indent=2) + "\n")
+    if analysis.coverage is not None:
+        for item in failures:
+            analysis.coverage[item.tool]["artifacts"] = str(record)
+
+
 def analyze(
     scope: Scope,
     tools: dict[str, str],
@@ -479,7 +507,18 @@ def analyze(
     fix: bool,
     coverage: dict[str, Any] | None = None,
 ) -> list[Finding]:
-    return Analysis(scope, tools, build, fix, coverage).run()
+    sweep_scratch()
+    with tempfile.TemporaryDirectory(prefix=f"analysis-{os.getpid()}-", dir=WORK) as temporary:
+        scratch = Path(temporary)
+        record = WORK / "failures" / scratch.name.removeprefix("analysis-")
+        token = EVIDENCE.set(record)
+        try:
+            analysis = Analysis(scope, tools, build, fix, coverage, scratch)
+            findings = analysis.run()
+            retain_failures(analysis, findings, record)
+            return findings
+        finally:
+            EVIDENCE.reset(token)
 
 
 def _evaluate(

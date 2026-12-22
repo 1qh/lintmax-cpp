@@ -21,7 +21,8 @@ class IwyuCoverageCreditTests(unittest.TestCase):
             for original_only in (False, True):
                 header = root / "conditional.h"
                 name = "cppcheck" if original_only else "IWYU"
-                analysis = Analysis(Scope(root, {header.name: None}, "base"), {}, root, fix=False, coverage={})
+                scope = Scope(root, {header.name: None}, "base")
+                analysis = Analysis(scope, {}, root, fix=False, coverage={}, artifacts=root)
                 analysis.dependency_rows = [
                     {
                         "context": 0,
@@ -50,7 +51,7 @@ class IwyuCoverageCreditTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=WORK) as temporary:
             root = Path(temporary)
             header = root / "objc.h"
-            analysis = Analysis(Scope(root, {header.name: None}, "base"), {}, root, fix=False, coverage={})
+            analysis = Analysis(Scope(root, {header.name: None}, "base"), {}, root, fix=False, coverage={}, artifacts=root)
             analysis.dependency_rows = [
                 {
                     "context": 0,
@@ -82,7 +83,8 @@ class IwyuCoverageCreditTests(unittest.TestCase):
                 "lintmax-iwyu-arguments": ["/usr/bin/c++", "-std=c++17", "-c", str(root / "main.cpp")],
             }
             tools = {"include-what-you-use": "/opt/homebrew/bin/include-what-you-use"}
-            analysis = Analysis(Scope(root, {"main.cpp": None}, "base"), tools, root, fix=False, coverage={})
+            scope = Scope(root, {"main.cpp": None}, "base")
+            analysis = Analysis(scope, tools, root, fix=False, coverage={}, artifacts=root)
             with (
                 patch("lintmax_cpp.gate.database", return_value=[entry]),
                 patch("lintmax_cpp.gate.newest_standard", return_value="c++2c"),
@@ -108,6 +110,7 @@ class IwyuCoverageCreditTests(unittest.TestCase):
                 root,
                 fix=False,
                 coverage={},
+                artifacts=root,
             )
             analysis.languages = ["c++", "c++"]
             analysis.dependency_rows = [
@@ -125,7 +128,7 @@ class IwyuCoverageCreditTests(unittest.TestCase):
             root = Path(temporary)
             header = root / "original.h"
             header.write_text("int value;\n")
-            analysis = Analysis(Scope(root, {header.name: None}, "base"), {}, root, fix=False, coverage={})
+            analysis = Analysis(Scope(root, {header.name: None}, "base"), {}, root, fix=False, coverage={}, artifacts=root)
             analysis.entries = [{"file": str(root / "main.cpp")}]
             analysis.dependency_rows = [
                 {
@@ -156,7 +159,7 @@ class IwyuCoverageCreditTests(unittest.TestCase):
             header = root / "new.h"
             source.write_text("int main() { return 0; }\n")
             header.write_text("int value;\n")
-            analysis = Analysis(Scope(root, {header.name: None}, "base"), {}, root, fix=False, coverage={})
+            analysis = Analysis(Scope(root, {header.name: None}, "base"), {}, root, fix=False, coverage={}, artifacts=root)
             analysis.dependency_rows = [
                 {
                     "context": 0,

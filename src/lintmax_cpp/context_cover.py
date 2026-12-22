@@ -29,7 +29,7 @@ from .cache import (
 )
 from .dependencies import clang_arguments, compiler_dependencies, needs_native_command
 from .parallel import ordered_map, parallelism
-from .process import Failure
+from .process import Failure, evidence_directory
 from .process import compiler_require as require
 from .read_mode import parser_identity, read_arguments
 from .scope import CPP
@@ -336,8 +336,10 @@ def scan_configurations(
             )
             traced = parser_signatures(trace, entry, files, workspace)
         except (Failure, OSError, yaml.YAMLError) as error:
-            retained = Path(tempfile.mkdtemp(dir=folder, prefix="pp-trace-failure-"))
-            shutil.copytree(workspace, retained, dirs_exist_ok=True)
+            retained = Path(tempfile.mkdtemp(dir=evidence_directory(folder), prefix="pp-trace-failure-"))
+            shutil.copyfile(database, retained / database.name)
+            if trace.is_file():
+                shutil.copyfile(trace, retained / trace.name)
             msg = f"preprocessing trace failed; reproduction {retained}: {error}"
             raise Failure(msg) from error
     return {

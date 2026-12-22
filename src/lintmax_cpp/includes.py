@@ -26,7 +26,7 @@ from .dependencies import clang_arguments, compiler_dependencies, needs_native_c
 from .engine import Finding
 from .headercheck import removal_required
 from .parallel import ordered_map, parallelism
-from .process import Failure, require
+from .process import EVIDENCE, Failure, command_log, require
 from .process import compiler_run as run
 from .qt import qt_mapping
 from .read_mode import parser_identity, read_arguments
@@ -83,6 +83,8 @@ def suggestions(entry: dict[str, Any], executable: str, headers: list[str]) -> d
     result = run([executable, "-Xiwyu", "--error=1", "-Xiwyu", "--verbose=3", *mapping, *checks, *arguments], directory)
     output = result.stdout + result.stderr
     if result.returncode not in {0, 1} or re.search(r"(?:fatal )?error:", output):
+        if EVIDENCE.get() is not None:
+            command_log(result, directory)
         msg = f"IWYU analysis blocked: {output}"
         raise Failure(msg)
     reports = verified_reports(entry, output, directory)

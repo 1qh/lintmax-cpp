@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import os
 from contextlib import ExitStack
+from contextvars import copy_context
 from dataclasses import dataclass
 from itertools import islice
 from typing import TYPE_CHECKING
@@ -49,6 +50,7 @@ def ordered_map[Item, Result](
     pending = list(islice(iterator, 1))
     workers = None
     admitted = 0
+    context = copy_context()
     with ExitStack() as stack:
         while pending:
             width = capacity()
@@ -60,5 +62,5 @@ def ordered_map[Item, Result](
                 workers = stack.enter_context(factory(width))
                 admitted = width
             batch = [*pending, *islice(iterator, width - 1)]
-            yield from workers.map(action, batch)
+            yield from workers.map(lambda item: context.copy().run(action, item), batch)
             pending = list(islice(iterator, 1))

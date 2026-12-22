@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TypedDict
 
@@ -25,6 +26,7 @@ TEMP.mkdir(exist_ok=True)
 tempfile.tempdir = str(TEMP)
 os.environ.update({name: str(tempfile.tempdir) for name in ("TMPDIR", "TEMP", "TMP")})
 MAX_FAILURE_LENGTH = 1800
+EVIDENCE: ContextVar[Path | None] = ContextVar("evidence", default=None)
 COMPILER_ENVIRONMENT = frozenset({
     "AI_AGENT",
     "BOOK_PY",
@@ -48,6 +50,14 @@ class RequireOptions(TypedDict, total=False):
     timeout: int
 
 
+def evidence_directory(directory: Path) -> Path:
+    destination = EVIDENCE.get()
+    if destination is None:
+        return directory
+    destination.mkdir(parents=True, exist_ok=True)
+    return destination
+
+
 class FailureError(RuntimeError):
     def __init__(self, message: str) -> None:
         if len(message) > MAX_FAILURE_LENGTH:
@@ -56,7 +66,7 @@ class FailureError(RuntimeError):
                 mode="w",
                 prefix="failure-",
                 suffix=".log",
-                dir=WORK,
+                dir=evidence_directory(WORK),
                 delete=False,
             ) as artifact:
                 artifact.write(message)
@@ -96,7 +106,7 @@ def run(
             mode="w",
             prefix="timeout-",
             suffix=".log",
-            dir=WORK,
+            dir=evidence_directory(WORK),
             delete=False,
         ) as artifact:
             artifact.write(f"cwd: {cwd}\nargs: {args!r}\n")
@@ -106,7 +116,7 @@ def run(
         msg = f"{args[0]}: no CPU progress; timeout after {timeout}s; analysis incomplete; log: {artifact.name}"
         raise Failure(msg) from error
     except (OSError, psutil.Error, ValueError) as error:
-        msg = f"{args[0]}: {error}"
+        msg = f"{args[0]}: {error}; cwd: {cwd}; args: {args!r}"
         raise Failure(msg) from error
 
 
@@ -166,6 +176,19 @@ def progress_run(
             time.sleep(0.1)
 
 
+def command_log(result: subprocess.CompletedProcess[str], cwd: Path) -> Path:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8",
+        mode="w",
+        prefix="lintmax-cpp-failure-",
+        suffix=".log",
+        dir=evidence_directory(WORK),
+        delete=False,
+    ) as artifact:
+        artifact.write(f"cwd: {cwd}\nargs: {result.args!r}\n{result.stdout}{result.stderr}")
+    return Path(artifact.name)
+
+
 def require(
     args: list[str],
     cwd: Path,
@@ -175,18 +198,10 @@ def require(
 ) -> str:
     result = run(args, cwd, data, timeout, env)
     if result.returncode:
-        with tempfile.NamedTemporaryFile(
-            encoding="utf-8",
-            mode="w",
-            prefix="lintmax-cpp-failure-",
-            suffix=".log",
-            dir=WORK,
-            delete=False,
-        ) as artifact:
-            artifact.write(f"cwd: {cwd}\nargs: {args!r}\n{result.stdout}{result.stderr}")
+        log = command_log(result, cwd)
         output = (result.stdout + result.stderr).splitlines()
         summary = "\n".join(line[:300] for line in output[-5:])
-        msg = f"{args[0]}: exit {result.returncode}; {len(args) - 1} arguments; log: {artifact.name}\n{summary}"
+        msg = f"{args[0]}: exit {result.returncode}; {len(args) - 1} arguments; log: {log}\n{summary}"
         raise Failure(msg)
     return result.stdout
 

@@ -90,7 +90,12 @@ Native cache publication uses atomic replacement; shared Cppcheck and preprocess
 Coverage retains completed and judged counts across cache hits.
 `cached_context_count`, `cached_context_indices`, and `executed_context_count` distinguish reused verdicts from changed context inputs.
 Cppcheck's executed count tracks preprocessing misses; its full-program link can run while other contexts use native cached analysis.
-Per-context artifacts record cache hits; native stdout, XML, and dependency manifests remain available.
+Each pass removes its `analysis-<pid>-<random>` directory on return or exception.
+At startup each pass sweeps directories with dead owner PIDs. Unmarked directories lack proof of ownership.
+Coverage preserves hit counts. Stage logs, XML and dependency manifests live only during analysis.
+Failed checks retain findings under `failures/<run>/` in the work directory.
+Tool failures also retain failed commands, output and cited reproductions.
+Controls in `tests/test_scratch.py` cover both verdicts and dead versus live owners.
 
 Owner: `src/lintmax_cpp/cache.py`; adapters: `engine.py`, `includes.py`, `preprocess.py`, and `gate.py`.
 Controls: `tests/test_cache.py`.

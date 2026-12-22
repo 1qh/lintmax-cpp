@@ -23,7 +23,7 @@ from .cache import (
     write_result,
 )
 from .dependencies import compiler_dependencies, needs_native_command
-from .process import WORK, Failure
+from .process import EVIDENCE, WORK, Failure, command_log
 from .process import compiler_run as run
 from .read_mode import parser_identity, read_arguments
 
@@ -155,6 +155,8 @@ def cppcheck_source(
     result = run(command, Path(entry["directory"]))
     (folder / "compiler.stderr.log").write_text(result.stderr)
     if result.returncode:
+        if EVIDENCE.get() is not None:
+            command_log(result, Path(entry["directory"]))
         msg = f"{entry['file']}: preprocessing exit {result.returncode}: {result.stderr}"
         raise Failure(msg)
     command_identity = {key: value for key, value in entry.items() if not key.startswith("lintmax-")}

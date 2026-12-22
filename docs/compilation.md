@@ -1,6 +1,6 @@
 # Compilation inputs
 
-Candidate 0.1.36 covers compilation entries, compiler arguments and repository fixtures.
+Candidate 0.1.37 covers compilation entries, compiler arguments and repository fixtures.
 
 ## Entry contract
 

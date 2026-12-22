@@ -44,7 +44,7 @@ from lintmax_cpp.engine import (
     tidy_unit,
 )
 from lintmax_cpp.engine import run as engine_run
-from lintmax_cpp.gate import analyze, attempt, gate
+from lintmax_cpp.gate import Analysis, analyze, attempt, gate
 from lintmax_cpp.includes import compare_reports, includes
 from lintmax_cpp.preprocess import cached_source
 from lintmax_cpp.process import WORK, Failure, compiler_run, require
@@ -201,26 +201,43 @@ class FormattingTests(_EngineFixture):
         self.source.write_text("auto main()->int{return 0;}\n")
         red = self.source.read_bytes()
         coverage = {}
-        findings, counts = gate(self.root, None, None, self.build, self.tools, fix=False, coverage=coverage)
+        artifact_root = self.build / "snapshot"
+        passes: list[Path] = []
+        run = Analysis.run
+
+        def capture(analysis: Analysis) -> list[Finding]:
+            result = run(analysis)
+            if not passes:
+                shutil.copytree(analysis.artifacts, artifact_root)
+            passes.append(analysis.artifacts)
+            return result
+
+        with patch.object(Analysis, "run", capture):
+            findings, counts = gate(self.root, None, None, self.build, self.tools, fix=False, coverage=coverage)
         format_count = counts["clang-format"]
         assert format_count is not None, str(findings)
         assert format_count > 0, str(findings)
+        record = Path(coverage["clang-format"]["artifacts"]) / "failures.json"
+        assert json.loads(record.read_text()) == [finding.__dict__ for finding in findings]
         assert self.source.read_bytes() == red
         for name in ("clang-tidy", "cppcheck", "IWYU", "clang-format", "qmllint", "qmlformat"):
             assert coverage[name]["judged_count"] == coverage[name]["eligible_count"], name
             assert coverage[name]["eligible_count"] == 1, name
         assert coverage["upstream-style"]["judged_count"] == 0
-        artifact_root = Path(coverage["clang-tidy"]["artifacts"])
         original_manifest = (artifact_root / "compilation-coverage.json").read_bytes()
         assert (artifact_root / "tidy-unit-0/output.log").is_file()
         assert (artifact_root / "cppcheck.stderr.xml").is_file()
         for name in ("clang-tidy", "cppcheck", "IWYU"):
             stage = json.loads((artifact_root / f"stage-{name}.json").read_text())
             assert stage["completed_contexts"] == [0], name
-        findings, counts = gate(self.root, None, None, self.build, self.tools, fix=True, coverage=coverage)
+        with patch.object(Analysis, "run", capture):
+            findings, counts = gate(self.root, None, None, self.build, self.tools, fix=True, coverage=coverage)
+        assert len(set(passes)) == 3
+        assert not any(path.exists() for path in passes)
+        assert record.is_file()
         assert findings == []
         assert self.source.read_bytes() == saved.read_bytes()
-        assert Path(coverage["clang-tidy"]["artifacts"]) != artifact_root
+        assert "artifacts" not in coverage["clang-tidy"]
         assert (artifact_root / "compilation-coverage.json").read_bytes() == original_manifest
         output = io.StringIO()
         errors = io.StringIO()

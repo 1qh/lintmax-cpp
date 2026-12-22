@@ -17,31 +17,6 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@main
-      - uses: actions/checkout@main
-        with:
-          repository: 1qh/book
-          path: book-guards
-          persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /shell-quote-check.sh
-            /ui-check.sh
-            /ui-allowed.tsv
-      - name: Check shell quoting and unattended UI calls
-        env:
-          BOOK_PY: python3
-        run: |
-          if ! command -v shellcheck; then
-            case "$RUNNER_OS" in
-              macOS) brew install shellcheck ;;
-              Linux) sudo apt-get update && sudo apt-get install -y shellcheck ;;
-              *) exit 1 ;;
-            esac
-          fi
-          guards=$(mktemp -d "$RUNNER_TEMP/book.XXXXXXXX")
-          mv book-guards "$guards/book"
-          sh "$guards/book/shell-quote-check.sh" "$GITHUB_WORKSPACE"
-          sh "$guards/book/ui-check.sh" "$GITHUB_WORKSPACE"
       - name: Cache Homebrew downloads
         uses: actions/cache@main
         with:

@@ -100,6 +100,7 @@ class Analysis:
     language_applicable: dict[str, set[int]] = field(default_factory=dict)
     dependency_rows: list[dict[str, Any]] = field(default_factory=list)
     style_files: set[str] = field(default_factory=set)
+    format_limitations: dict[str, str] = field(default_factory=dict)
     findings: list[Finding] = field(default_factory=list)
     capability_failures: dict[str, Finding] = field(default_factory=dict)
     entries: list[dict[str, Any]] = field(default_factory=list)
@@ -137,6 +138,7 @@ class Analysis:
                         self.tools,
                         fix=self.fix,
                         upstream_files=self.style_files,
+                        limitations=self.format_limitations,
                     ),
                 ),
             )
@@ -423,6 +425,9 @@ class Analysis:
         for name, row in self.coverage.items():
             if name == "upstream-style":
                 row["eligible"] = sorted(self.style_files)
+            if name == "qmlformat":
+                row["limitations"] = self.format_limitations
+                row["eligible"] = sorted(set(row["eligible"]) - self.format_limitations.keys())
             if name in {"clang-format", "qmlformat"}:
                 row["yielded"] = sorted(set(row["eligible"]) & self.style_files)
                 row["layout_owner"] = "upstream-style" if row["yielded"] else None

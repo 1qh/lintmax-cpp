@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict, deque
@@ -37,8 +38,9 @@ from .compilation import normalize_entry
 from .headercheck import removal_required
 from .parallel import ordered_map, parallelism
 from .preprocess import PreprocessPolicy, cached_source, canonical_path, cppcheck_models
-from .process import EVIDENCE, Failure, command_log, require
+from .process import EVIDENCE, WORK, Failure, checked_output, command_log, require
 from .process import compiler_run as run
+from .process import run as format_run
 from .read_mode import parser_identity, read_arguments
 from .scope import CPP, QML, Scope, run_exists
 from .toolchain import qml_categories, tool_version
@@ -271,14 +273,42 @@ def scoped_format(scope: Scope, name: str, formatted: str, tool: str, *, fix: bo
     return findings
 
 
+def qml_parse_failure(result: CompletedProcess[str], path: Path) -> bool:
+    return result.returncode == 1 and not result.stdout and result.stderr.strip() == f"Failed to parse {path}"
+
+
+def qml_base_limitation(scope: Scope, name: str, args: list[str]) -> str | None:
+    if scope.base is None or scope.lines[name] is None:
+        return None
+    source = require(["git", "show", f"{scope.base}:{name}"], scope.root)
+    with tempfile.TemporaryDirectory(dir=WORK) as directory:
+        base = Path(directory) / Path(name).name
+        base.write_text(source, encoding="utf-8")
+        result = format_run([*args, str(base)], scope.root)
+        if not qml_parse_failure(result, base):
+            checked_output(result, scope.root)
+            return None
+    version = require([args[0], "--version"], scope.root).strip()
+    declaration = r"(?m)(?:^|[;{])\s*property\s+string\s+id\b"
+    current = (scope.root / name).read_text(encoding="utf-8")
+    detail = " (property string id)" if re.search(declaration, source) and re.search(declaration, current) else ""
+    return f"{name}: {version} tool limitation: failed to parse both fork and upstream {scope.base}{detail}"
+
+
+class FormatOptions(TypedDict, total=False):
+    upstream_files: set[str] | None
+    limitations: dict[str, str] | None
+
+
 def format_file(
     scope: Scope,
     name: str,
     tools: dict[str, str],
     *,
     fix: bool,
-    upstream_files: set[str] | None = None,
+    **options: Unpack[FormatOptions],
 ) -> list[Finding]:
+    upstream_files = options.get("upstream_files")
     if upstream_files is not None and name in upstream_files:
         return []
     path = scope.root / name
@@ -303,7 +333,17 @@ def format_file(
             "--column-width",
             "123",
         ]
-    formatted = require([*args, str(path)], scope.root)
+    result = format_run([*args, str(path)], scope.root)
+    if tool == "qmlformat" and qml_parse_failure(result, path):
+        limitation = qml_base_limitation(scope, name, args)
+        if limitation is not None:
+            limitations = options.get("limitations")
+            if limitations is None or name not in limitations:
+                sys.stderr.write(limitation + "\n")
+            if limitations is not None:
+                limitations[name] = limitation
+            return []
+    formatted = checked_output(result, scope.root)
     return scoped_format(scope, name, formatted, tool, fix=fix)
 
 

@@ -189,6 +189,17 @@ def command_log(result: subprocess.CompletedProcess[str], cwd: Path) -> Path:
     return Path(artifact.name)
 
 
+def checked_output(result: subprocess.CompletedProcess[str], cwd: Path) -> str:
+    if result.returncode:
+        args = result.args
+        log = command_log(result, cwd)
+        output = (result.stdout + result.stderr).splitlines()
+        summary = "\n".join(line[:300] for line in output[-5:])
+        msg = f"{args[0]}: exit {result.returncode}; {len(args) - 1} arguments; log: {log}\n{summary}"
+        raise Failure(msg)
+    return result.stdout
+
+
 def require(
     args: list[str],
     cwd: Path,
@@ -196,14 +207,7 @@ def require(
     timeout: int = 600,
     env: dict[str, str] | None = None,
 ) -> str:
-    result = run(args, cwd, data, timeout, env)
-    if result.returncode:
-        log = command_log(result, cwd)
-        output = (result.stdout + result.stderr).splitlines()
-        summary = "\n".join(line[:300] for line in output[-5:])
-        msg = f"{args[0]}: exit {result.returncode}; {len(args) - 1} arguments; log: {log}\n{summary}"
-        raise Failure(msg)
-    return result.stdout
+    return checked_output(run(args, cwd, data, timeout, env), cwd)
 
 
 def compiler_run(

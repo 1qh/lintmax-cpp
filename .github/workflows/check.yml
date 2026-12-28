@@ -14,7 +14,9 @@ concurrency:
   cancel-in-progress: true
 jobs:
   engines:
-    runs-on: macos-26
+    # a self-hosted runner on the owner's Mac: a pull request from a fork never reaches it
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ${{ vars.RUNNER_LABEL }}
     steps:
       - uses: actions/checkout@main
       - name: Cache Homebrew downloads

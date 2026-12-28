@@ -36,7 +36,7 @@ from .cache import (
 )
 from .compilation import normalize_entry
 from .headercheck import removal_required
-from .parallel import ordered_map, parallelism
+from .parallel import ordered_map, parallelism, rolling_map
 from .preprocess import PreprocessPolicy, cached_source, canonical_path, cppcheck_models
 from .process import EVIDENCE, WORK, Failure, checked_output, command_log, require
 from .process import compiler_run as run
@@ -1122,28 +1122,29 @@ def tidy(
     entries = [{**entry, "lintmax-iwyu-owner": index in owners} for index, entry in enumerate(entries)]
     applicable = options.get("applicable")
     jobs = [(index, entry) for index, entry in enumerate(entries) if applicable is None or index in applicable]
-    results = ordered_map(
-        lambda job: tidy_unit(
-            job,
-            tools,
-            folder,
-            [],
-            language=languages[job[0]] if languages is not None else "c++",
-            scope=scope,
-        ),
-        jobs,
-        lambda width: ThreadPoolExecutor(max_workers=width),
-        lambda: parallelism().contexts,
-    )
-    for (index, original), unit in zip(jobs, results, strict=True):
+
+    def analyze_unit(job: tuple[int, dict[str, Any]]) -> tuple[int, TidyAnalysis, bool]:
+        index, original = job
         language = languages[index] if languages is not None else "c++"
+        unit = tidy_unit(job, tools, folder, [], language=language, scope=scope)
+        local = TidyAnalysis(scope, fix)
         try:
-            judged = judge_unit(analysis, index, unit, tools, language)
+            judged = judge_unit(local, index, unit, tools, language)
         except (Failure, OSError, ValueError, KeyError, TypeError) as error:
-            analysis.findings.append(failure("clang-tidy", f"{original['file']}: {error}"))
-        else:
-            if judged and completed is not None:
-                completed.add(index)
+            local.findings.append(failure("clang-tidy", f"{original['file']}: {error}"))
+            judged = False
+        return index, local, judged
+
+    results = {}
+    for index, local, judged in rolling_map(analyze_unit, jobs, lambda width: ThreadPoolExecutor(max_workers=width)):
+        results[index] = local
+        if judged and completed is not None:
+            completed.add(index)
+    for index, _ in jobs:
+        local = results[index]
+        analysis.findings.extend(local.findings)
+        for name, edits in local.replacements.items():
+            analysis.replacements.setdefault(name, []).extend(edits)
     return analysis.apply()
 
 
